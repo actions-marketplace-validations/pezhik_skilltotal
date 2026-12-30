@@ -551,9 +551,15 @@ def test_in_a_windows_venv_the_check_runs_the_base_interpreter_for_that_venv(mon
 
 def test_the_scan_the_supervisor_starts_holds_none_of_its_handles_either(check_dir, monkeypatch):
     seen = {}
+    # A fake process id is no fake on Windows: the low two bits are ignored, so a made-up id opens
+    # whatever runs under the id rounded down to a multiple of 4, and the supervisor's job object
+    # ends that process when it closes (it once ended the xdist worker running this very test).
+    # The fake here names a bystander this test owns, which must outlive the check.
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    contained = []
 
     class Ended:
-        pid = 4343
+        pid = bystander.pid + 3
 
         def wait(self, timeout=None):
             return 1
@@ -562,9 +568,19 @@ def test_the_scan_the_supervisor_starts_holds_none_of_its_handles_either(check_d
         seen.update(argv=argv, **kwargs)
         return Ended()
 
+    def contain(proc):
+        contained.append(proc)  # never a real job object around a process this test did not start
+
     monkeypatch.setattr(hook_scan.subprocess, "Popen", popen)
+    monkeypatch.setattr(hook_scan, "_contain", contain)
     check = check_dir(hook_pid=_dead_pid())
-    hook_scan.supervise(check, remember=_must_not_spawn)
+    try:
+        hook_scan.supervise(check, remember=_must_not_spawn)
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
+    assert len(contained) == 1 and isinstance(contained[0], Ended)  # the scan is still contained
     assert seen["stdin"] is subprocess.DEVNULL
     assert seen["stdout"] is subprocess.DEVNULL
     assert seen["stderr"] is subprocess.DEVNULL
@@ -1057,16 +1073,21 @@ def test_the_hook_waits_sixty_seconds_unless_told_otherwise(monkeypatch, setting
 
 # Watches the hook whose process id it is given: notes what it sees first, then waits for it to go.
 WATCH = r'''
-import sys, time
+import os, sys, time
 from pathlib import Path
 from skilltotal import hook_scan
 
+def say(path, text):
+    # Whole or not at all: the reader polls for the file and could see it created but still empty.
+    Path(path + ".tmp").write_text(text, encoding="ascii")
+    os.replace(path + ".tmp", path)
+
 watch = hook_scan._watch_hook(int(sys.argv[1]))
-Path(sys.argv[2]).write_text("gone" if watch.gone() else "alive", encoding="ascii")
+say(sys.argv[2], "gone" if watch.gone() else "alive")
 deadline = time.monotonic() + 30
 while not watch.gone() and time.monotonic() < deadline:
     time.sleep(0.1)
-Path(sys.argv[3]).write_text("gone" if watch.gone() else "still there", encoding="ascii")
+say(sys.argv[3], "gone" if watch.gone() else "still there")
 '''
 
 # Plays the hook: starts WATCH the way a hook starts its supervisor, waits until it has looked,
@@ -1245,7 +1266,10 @@ def test_a_hook_that_hands_a_check_over_answers_within_its_budget(cache, fake_su
         out = hook_response(_bash("npm install big@1.0.0"), scan=cli._hook_scan_cached,
                             budget_s=1.0)
         took = time.monotonic() - started
-    assert took < 1.0 + 0.5 + 1.5
+    # A wait that ignored the budget would hold out until the lock is released, after this
+    # block: it would hang, not run late. So the slack only has to cover a busy runner, which
+    # measured 3.2 s against the old 3.0 bound on Windows CI (2026-11-01, green on rerun).
+    assert took < 1.0 + 0.5 + 3.0
     assert "npm:big@1.0.0: not checked" in _reason(out)
 
 
@@ -1259,7 +1283,7 @@ def test_a_hook_keeping_a_verdict_answers_within_its_budget(cache, fake_supervis
         report = cli._hook_scan_cached("npm:x@1.0.0", 3.0)
         took = time.monotonic() - started
     assert report["verdict"]["headline"] == "fake"
-    assert took < 3.0 + 0.5 + 1.5
+    assert took < 3.0 + 0.5 + 3.0  # same reasoning as the test above
     assert _cached(cache) == {}
 
 
@@ -1274,9 +1298,24 @@ def test_a_slow_registry_does_not_hold_the_hook(cache, fake_supervisor, monkeypa
         time.sleep(30)
 
     monkeypatch.setattr(collector, "resolve_release", hang)
+    # The lookup is timed on its own: the scan after it starts a Python process, which a busy CI
+    # runner has taken seconds to do (2026-11-05: 6.8 s in all on Windows, a 4 s budget).
+    real_lookup = cli._hook_lookup
+    lookup_took = []
+
+    def timed_lookup(*args, **kwargs):
+        begun = time.monotonic()
+        try:
+            return real_lookup(*args, **kwargs)
+        finally:
+            lookup_took.append(time.monotonic() - begun)
+
+    monkeypatch.setattr(cli, "_hook_lookup", timed_lookup)
     started = time.monotonic()
     report = cli._hook_scan_cached("npm:x", 4.0)
-    assert time.monotonic() - started < 4.0
+    took = time.monotonic() - started
+    assert lookup_took and lookup_took[0] < 2.0 + 0.5  # its share: half the budget
+    assert took < 4.0 + hook_scan.GRACE_S  # the hook's own ceiling, far below the 30 s hang
     assert report["verdict"]["headline"] == "fake"
     assert list(_cached(cache)) == ["npm:x"]  # kept under the name, as for a registry that is down
 

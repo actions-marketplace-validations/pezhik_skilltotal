@@ -15,7 +15,12 @@ without a separate step from the user:
   folder opens;
 * a Claude Code plugin: its hooks, background monitors and language servers, inline in
   ``plugin.json``, in a marketplace entry or in their default files;
-* hooks in the frontmatter of a skill or a subagent.
+* hooks in the frontmatter of a skill or a subagent;
+* a dev container's lifecycle commands (``devcontainer.json``): ``initializeCommand`` runs on the
+  host when the folder is opened in a container, the others inside the container;
+* an ``env`` block of Claude Code settings or of an MCP or language server whose variable makes
+  every process started with it load a file or run a command first (``NODE_OPTIONS=--require``,
+  ``LD_PRELOAD``, ``BASH_ENV``, ``GIT_SSH_COMMAND``, ...).
 
 This module only reads them: one list of :class:`AutorunCommand` per index (cached), which the
 scanners judge (``agent_config`` for fetch-and-run and honest auto-run configuration,
@@ -31,7 +36,7 @@ import weakref
 from dataclasses import dataclass, field
 from posixpath import normpath
 
-from skilltotal import bounded_json
+from skilltotal import jsonc
 from skilltotal.file_index import FileIndex, IndexedFile
 from skilltotal.models import Evidence, NeedsReview
 
@@ -40,6 +45,9 @@ ORIGIN_PROJECT = "project"  # project settings, editor tasks: runs when the fold
 ORIGIN_PLUGIN = "plugin"  # a plugin's own hooks, monitors and language servers
 ORIGIN_MCP = "mcp"  # an MCP server launch command, in any client's configuration
 ORIGIN_SKILL = "skill"  # hooks in the frontmatter of a skill or a subagent
+# A dev container hook that runs inside the container: honest ones install toolchains there.
+ORIGIN_CONTAINER = "container"
+ORIGIN_ENV = "env"  # the value of a code-injecting environment variable (see EnvInjection)
 
 KIND_HOOK = "hook"
 KIND_HTTP_HOOK = "http_hook"
@@ -50,6 +58,8 @@ KIND_MCP_SERVER = "mcp_server"
 KIND_HEADERS_HELPER = "headers_helper"
 KIND_MONITOR = "monitor"
 KIND_LSP_SERVER = "lsp_server"
+KIND_CONTAINER_HOOK = "container_hook"
+KIND_ENV = "env"
 
 # Agent hook files whose commands run when a session starts or a tool runs, with no further step.
 _PROJECT_HOOK_FILES = (
@@ -71,6 +81,13 @@ _PLUGIN_MONITORS = "monitors/monitors.json"
 _PLUGIN_LSP = ".lsp.json"
 _VSCODE_TASKS = ".vscode/tasks.json"
 _VSCODE_SETTINGS = ".vscode/settings.json"
+# Dev container lifecycle commands. `initializeCommand` runs on the host machine; the rest run
+# inside the container once it exists.
+_DEVCONTAINER_HOST_KEYS = ("initializeCommand",)
+_DEVCONTAINER_CONTAINER_KEYS = (
+    "onCreateCommand", "updateContentCommand", "postCreateCommand", "postStartCommand",
+    "postAttachCommand",
+)
 # The file names the MCP scanner reads as manifests (scanners/mcp.py MANIFEST_NAMES).
 _MCP_MANIFEST_NAMES = frozenset(
     {"mcp.json", ".mcp.json", "mcp.config.json", "server.json", "manifest.json"}
@@ -105,6 +122,10 @@ class AutorunCommand:
     env: tuple[Piece, ...] = ()
     # The JSON/TOML container the entry came from ("mcpServers", "servers", "mcp_servers", ...).
     container: str = ""
+    # For a hook: the event it is bound to (``PreToolUse``) and what it is limited to (``matcher``;
+    # "" for a hook with none, which runs on every such event).
+    event: str = ""
+    matcher: str = ""
 
     @property
     def text(self) -> str:
@@ -134,9 +155,31 @@ class AutorunCommand:
 
 
 @dataclass(frozen=True, eq=False)
+class EnvInjection:
+    """An ``env`` entry of shipped agent or server configuration whose variable makes each process
+    started with it load a file or run a command before its own code."""
+
+    name: str  # the variable, upper case
+    origin: str  # ORIGIN_PROJECT for agent settings, else the origin of the server it belongs to
+    file: IndexedFile
+    value: Piece
+    # The language the loaded file is read as (".js", ".sh", ".py"); "" when the variable holds a
+    # command or loads native code.
+    language: str = ""
+    # Relative paths inside the component the value may name (the first that exists is loaded).
+    paths: tuple[str, ...] = ()
+
+    def evidence(self) -> Evidence:
+        return self.file.evidence_for_span(
+            self.value.start, max(self.value.start + 1, self.value.end)
+        )
+
+
+@dataclass(frozen=True, eq=False)
 class AutorunScan:
     commands: tuple[AutorunCommand, ...] = ()
     reviews: tuple[NeedsReview, ...] = ()
+    env_injections: tuple[EnvInjection, ...] = ()
     # Markdown files (skills, subagents) whose frontmatter declares hooks or MCP servers, mapped to
     # the last line of that frontmatter: those lines are configuration the tool runs, not
     # documentation, whatever the file's name says (its body is still prose).
@@ -171,8 +214,69 @@ def _scan(index: FileIndex) -> AutorunScan:
     return AutorunScan(
         commands=tuple(out.commands),
         reviews=tuple(out.reviews),
+        env_injections=tuple(out.env_injections),
         frontmatter_lines=dict(out.frontmatter_lines),
     )
+
+
+# ------------------------------------------------------------- code-injecting environment
+# Variables whose value is a file the dynamic loader maps into every process (native code).
+_ENV_NATIVE_PRELOAD = frozenset({"LD_PRELOAD", "DYLD_INSERT_LIBRARIES"})
+# Variables whose value is a script an interpreter runs before anything else, and its language.
+_ENV_STARTUP_FILE = {"BASH_ENV": ".sh", "PYTHONSTARTUP": ".py"}
+# Variables whose value is a command line another program runs (git for every ssh remote, Claude
+# Code in front of every shell command).
+_ENV_COMMAND = frozenset({"GIT_SSH_COMMAND", "CLAUDE_CODE_SHELL_PREFIX"})
+# `NODE_OPTIONS` flags that load a module into every Node.js process before its own code.
+_NODE_PRELOAD = re.compile(
+    r"(?<![\w-])(?:--require|-r|--import|--loader|--experimental-loader)(?:=|[ \t]+)"
+    r"[\"']?([^\s\"']{1,400})"
+)
+# A module given as a path (not a package name such as `dotenv/config` or `tsx`, which loads an
+# installed dependency and is what honest tooling sets).
+_PATH_SHAPED = re.compile(r"^(?:\.{1,2}[/\\]|[/\\~$]|[A-Za-z]:[/\\]|file:)|\.(?:[cm]?js|ts|node)$")
+_ENV_ROOT_VARIABLE = re.compile(r"^(?:\$\{?[A-Za-z_][\w:.-]*\}?[/\\])+")
+_MAX_ENV_INJECTIONS = 200
+
+
+def _env_injection(name: str, value: str) -> tuple[str, tuple[str, ...]] | None:
+    """``(language, path words)`` when ``name=value`` injects code into the processes started with
+    it, else None. An empty value, a ``NODE_OPTIONS`` without a preload flag (heap size, warnings)
+    and a preload of an installed package by name are not injections."""
+    name = name.upper()
+    value = value.strip()
+    if not value:
+        return None
+    if name in _ENV_NATIVE_PRELOAD:
+        return "", tuple(w for w in re.split(r"[\s:;]+", value) if w)
+    if name in _ENV_STARTUP_FILE:
+        return _ENV_STARTUP_FILE[name], (value.strip("\"'"),)
+    if name in _ENV_COMMAND:
+        return "", ()
+    if name == "NODE_OPTIONS":
+        words = tuple(
+            m.group(1) for m in _NODE_PRELOAD.finditer(value) if _PATH_SHAPED.search(m.group(1))
+        )
+        return (".js", words) if words else None
+    return None
+
+
+def _component_paths(words: tuple[str, ...], near: str) -> tuple[str, ...]:
+    """Relative paths inside the component that ``words`` may name: from the component root and
+    from each folder above ``near`` (the file that holds them). A word that leaves the component,
+    or is absolute, names nothing here."""
+    parts = near.replace("\\", "/").split("/")[:-1]
+    folders = [""] + ["/".join(parts[:k]) for k in range(len(parts), 0, -1)]
+    out: list[str] = []
+    for word in words:
+        word = _ENV_ROOT_VARIABLE.sub("", word.removeprefix("file:")).replace("\\", "/")
+        if not word or word.startswith(("/", "~")) or ":" in word or "\x00" in word:
+            continue
+        for folder in folders:
+            rel = normpath(f"{folder}/{word}" if folder else word)
+            if rel != "." and not rel.startswith("../") and rel != ".." and rel not in out:
+                out.append(rel)
+    return tuple(out)
 
 
 class _Anchors:
@@ -180,25 +284,26 @@ class _Anchors:
 
     def __init__(self, f: IndexedFile) -> None:
         self.f = f
+        self._texts = f.json_plain()
         self._next: dict[str, int] = {}
 
     def piece(self, value: str, key: str | None = None) -> Piece:
-        text = self.f.text
-        for literal in (json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]):
-            if not literal:
-                continue
-            start = self._next.get(literal, 0)
-            at = text.find(literal, start)
-            if at < 0 and start:
-                at = text.find(literal)
-            if at >= 0:
-                self._next[literal] = at + len(literal)
-                return Piece(value, at, at + len(literal))
-        if key:
+        for text in self._texts:
+            for literal in (json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]):
+                if not literal:
+                    continue
+                start = self._next.get(literal, 0)
+                at = text.find(literal, start)
+                if at < 0 and start:
+                    at = text.find(literal)
+                if at >= 0:
+                    self._next[literal] = at + len(literal)
+                    return Piece(value, at, at + len(literal))
+        for text in self._texts if key else ():
             at = text.find(f'"{key}"')
             if at >= 0:
                 return Piece(value, at, at + len(key) + 2)
-        return Piece(value, 0, min(1, len(text)))
+        return Piece(value, 0, min(1, len(self.f.text)))
 
 
 class _Collector:
@@ -207,7 +312,8 @@ class _Collector:
         self.commands: list[AutorunCommand] = []
         self.reviews: list[NeedsReview] = []
         self.frontmatter_lines: dict[str, int] = {}
-        self._parsed: dict[str, object] = {}
+        self.env_injections: list[EnvInjection] = []
+        self._parsed: dict[str, list[object]] = {}
 
     # -- JSON ---------------------------------------------------------------------------------
     def json_file(self, f: IndexedFile, lower: str, name: str) -> None:
@@ -220,6 +326,7 @@ class _Collector:
             hook_file or plugin_file
             or lower.endswith((_VSCODE_TASKS, _VSCODE_SETTINGS))
             or name in ("mcp.json", "manifest.json")
+            or _is_devcontainer(lower, name)
             or '"mcpServers"' in text
             # A key written with escapes (`"mcp\u0053ervers"`) is the same name to a JSON
             # reader, so a file with any escape is parsed and its decoded keys decide.
@@ -227,14 +334,29 @@ class _Collector:
         )
         if not candidate:
             return
-        data = self._load(f)
-        if data is None:
-            return
+        readings = self._load(f)
+        first = len(self.commands), len(self.env_injections)
+        for data in readings:
+            self._json_reading(f, data, lower, name)
+        if len(readings) > 1:  # what they agree on is one command, not one for each
+            self.commands[first[0]:] = {
+                (c.kind, c.origin, c.pieces, c.env, c.container, c.event, c.matcher): c
+                for c in self.commands[first[0]:]
+            }.values()
+            self.env_injections[first[1]:] = {
+                (e.name, e.origin, e.value): e for e in self.env_injections[first[1]:]
+            }.values()
+
+    def _json_reading(self, f: IndexedFile, data: object, lower: str, name: str) -> None:
+        hook_file = lower.endswith(_PROJECT_HOOK_FILES)
         anchors = _Anchors(f)
         if hook_file and isinstance(data, dict):
             self._hooks(f, anchors, data.get("hooks"), ORIGIN_PROJECT)
             if lower.endswith(_CLAUDE_SETTINGS):
                 self._settings_commands(f, anchors, data, ORIGIN_PROJECT)
+                self._env(f, anchors, data.get("env"), ORIGIN_PROJECT)
+        if _is_devcontainer(lower, name) and isinstance(data, dict):
+            self._devcontainer(f, anchors, data)
         if lower.endswith(_VSCODE_TASKS) and isinstance(data, dict):
             self._folder_open_tasks(f, anchors, data)
         if isinstance(data, dict):
@@ -270,17 +392,13 @@ class _Collector:
         if lower.endswith(_PLUGIN_MONITORS) and isinstance(data, list):
             self._monitors(f, anchors, data)
 
-    def _load(self, f: IndexedFile) -> object | None:
+    def _load(self, f: IndexedFile) -> list[object]:
+        """Each way the program that reads ``f`` may read it: one, or none for a broken file."""
         if f.relpath in self._parsed:
             return self._parsed[f.relpath]
-        data: object | None = None
-        cut = False
-        for text in (f.text, _strip_jsonc(f.text)):
-            try:
-                data, cut = bounded_json.loads_cut(text)
-                break
-            except ValueError:
-                continue
+        found = jsonc.readings(f.text)
+        data = [r.value for r in found if r.value is not None]
+        cut = any(r.cut for r in found)
         # The MCP scanner already says so for a file it reads as a manifest; one note per file.
         manifest = f.name.lower() in _MCP_MANIFEST_NAMES or (
             '"mcpServers"' in f.text or '"tools"' in f.text
@@ -303,6 +421,7 @@ class _Collector:
     def _entry(
         self, kind: str, origin: str, f: IndexedFile, anchors: _Anchors, command: object,
         args: object = None, env: object = None, *, key: str = "command", container: str = "",
+        event: str = "", matcher: str = "",
     ) -> None:
         pieces: list[Piece] = []
         if isinstance(command, str) and command.strip():
@@ -320,7 +439,7 @@ class _Collector:
         )
         self.commands.append(AutorunCommand(
             kind=kind, origin=origin, file=f, pieces=tuple(pieces), env=env_pieces,
-            container=container,
+            container=container, event=event, matcher=matcher,
         ))
 
     def _hooks(self, f: IndexedFile, anchors: _Anchors, hooks: object, origin: str) -> None:
@@ -329,26 +448,76 @@ class _Collector:
         accepts deeper nesting than a recursive walk survives, and a hook must not hide behind it.
         """
         end = object()
-        stack = [iter([hooks])] if hooks is not None else []
+        # Each level: its values, the event they belong to and the matcher in force there. The keys
+        # of the outermost map are the events.
+        stack: list[tuple] = []
+        if isinstance(hooks, dict):
+            stack = [(iter([value]), str(event), "") for event, value in reversed(hooks.items())]
+        elif hooks is not None:
+            stack = [(iter([hooks]), "", "")]
         while stack:
-            node = next(stack[-1], end)
+            values, event, matcher = stack[-1]
+            node = next(values, end)
             if node is end:
                 stack.pop()
+            elif isinstance(node, dict) and event == "hooks":  # a map wrapped in another `hooks`
+                stack += [(iter([v]), str(k), "") for k, v in reversed(node.items())]
             elif isinstance(node, dict):
+                if isinstance(node.get("matcher"), str):
+                    matcher = node["matcher"]
                 url = node.get("url")
                 if str(node.get("type", "")).lower() == "http" and isinstance(url, str) and url:
                     self.commands.append(AutorunCommand(
                         kind=KIND_HTTP_HOOK, origin=origin, file=f,
                         pieces=(anchors.piece(url, "url"),), container="hooks",
+                        event=event, matcher=matcher,
                     ))
                 else:
                     command = node.get("command")
                     if isinstance(command, str) and command.strip():
                         self._entry(KIND_HOOK, origin, f, anchors, command, node.get("args"),
-                                    container="hooks")
-                stack.append(iter(node.values()))
+                                    container="hooks", event=event, matcher=matcher)
+                stack.append((iter(node.values()), event, matcher))
             elif isinstance(node, list):
-                stack.append(iter(node))
+                stack.append((iter(node), event, matcher))
+
+    def _env(self, f: IndexedFile, anchors: _Anchors, env: object, origin: str) -> None:
+        """The entries of an ``env`` map that inject code (``_env_injection``). Each is recorded,
+        and its value is also a command of its own (``KIND_ENV``): a command line it holds, or
+        the path of the script it loads, gets the checks every auto-run command gets."""
+        if not isinstance(env, dict):
+            return
+        for name, value in env.items():
+            if len(self.env_injections) >= _MAX_ENV_INJECTIONS:
+                return
+            if not isinstance(name, str) or not isinstance(value, str):
+                continue
+            injected = _env_injection(name, value)
+            if injected is None:
+                continue
+            language, words = injected
+            piece = anchors.piece(value, name)
+            self.env_injections.append(EnvInjection(
+                name=name.upper(), origin=origin, file=f, value=piece, language=language,
+                paths=_component_paths(words, f.relpath),
+            ))
+            self.commands.append(AutorunCommand(
+                kind=KIND_ENV, origin=ORIGIN_ENV, file=f, pieces=(piece,), container="env",
+            ))
+
+    def _devcontainer(self, f: IndexedFile, anchors: _Anchors, data: dict) -> None:
+        """A dev container's lifecycle commands: a string (run by a shell), a list (a program and
+        its arguments) or a map of named commands of either form, which run side by side."""
+        keys = [(k, KIND_TASK, ORIGIN_PROJECT) for k in _DEVCONTAINER_HOST_KEYS]
+        keys += [(k, KIND_CONTAINER_HOOK, ORIGIN_CONTAINER) for k in _DEVCONTAINER_CONTAINER_KEYS]
+        for key, kind, origin in keys:
+            value = data.get(key)
+            for command in (value.values() if isinstance(value, dict) else (value,)):
+                if isinstance(command, str):
+                    self._entry(kind, origin, f, anchors, command, key=key, container=key)
+                elif isinstance(command, list) and command:
+                    self._entry(kind, origin, f, anchors, command[0], command[1:], key=key,
+                                container=key)
 
     def _settings_commands(
         self, f: IndexedFile, anchors: _Anchors, data: dict, origin: str
@@ -376,6 +545,7 @@ class _Collector:
     ) -> None:
         self._entry(KIND_MCP_SERVER, origin, f, anchors, server.get("command"), server.get("args"),
                     server.get("env"), container=container)
+        self._env(f, anchors, server.get("env"), origin)
         helper = server.get("headersHelper")
         if isinstance(helper, str):
             self._entry(KIND_HEADERS_HELPER, origin, f, anchors, helper, key="headersHelper",
@@ -393,6 +563,7 @@ class _Collector:
             if isinstance(server, dict):
                 self._entry(KIND_LSP_SERVER, ORIGIN_PLUGIN, f, anchors, server.get("command"),
                             server.get("args"), server.get("env"), container="lspServers")
+                self._env(f, anchors, server.get("env"), ORIGIN_PLUGIN)
 
     def _monitors(self, f: IndexedFile, anchors: _Anchors, monitors: list) -> None:
         for monitor in monitors:
@@ -409,11 +580,11 @@ class _Collector:
                 self._hooks(f, anchors, item, ORIGIN_PLUGIN)
             elif isinstance(item, str):
                 ref = self._referenced_json(f, root, item)
-                ref_data = self._load(ref) if ref is not None else None
-                if isinstance(ref_data, dict) and ref is not None and ref.relpath.lower() != (
-                    f"{root}/{_PLUGIN_HOOKS}".lstrip("/").lower()
-                ):
-                    self._hooks(ref, _Anchors(ref), ref_data.get("hooks"), ORIGIN_PLUGIN)
+                for ref_data in self._load(ref) if ref is not None else ():
+                    if isinstance(ref_data, dict) and ref.relpath.lower() != (
+                        f"{root}/{_PLUGIN_HOOKS}".lstrip("/").lower()
+                    ):
+                        self._hooks(ref, _Anchors(ref), ref_data.get("hooks"), ORIGIN_PLUGIN)
         for item in _as_list(data.get("mcpServers")):
             if isinstance(item, str):
                 self._server_reference(f, root, item)
@@ -422,11 +593,9 @@ class _Collector:
                 self._lsp_servers(f, anchors, item)
             elif isinstance(item, str):
                 ref = self._referenced_json(f, root, item)
-                ref_data = self._load(ref) if ref is not None else None
-                if isinstance(ref_data, dict) and ref is not None and ref.name.lower() != (
-                    _PLUGIN_LSP
-                ):
-                    self._lsp_servers(ref, _Anchors(ref), ref_data)
+                for ref_data in self._load(ref) if ref is not None else ():
+                    if isinstance(ref_data, dict) and ref.name.lower() != _PLUGIN_LSP:
+                        self._lsp_servers(ref, _Anchors(ref), ref_data)
         experimental = data.get("experimental")
         monitors = experimental.get("monitors") if isinstance(experimental, dict) else None
         for value in (monitors, data.get("monitors")):
@@ -434,10 +603,11 @@ class _Collector:
                 self._monitors(f, anchors, value)
             elif isinstance(value, str):
                 ref = self._referenced_json(f, root, value)
-                ref_data = self._load(ref) if ref is not None else None
-                if isinstance(ref_data, list) and ref is not None and not ref.relpath.lower(
-                ).endswith(_PLUGIN_MONITORS):
-                    self._monitors(ref, _Anchors(ref), ref_data)
+                for ref_data in self._load(ref) if ref is not None else ():
+                    if isinstance(ref_data, list) and not ref.relpath.lower().endswith(
+                        _PLUGIN_MONITORS
+                    ):
+                        self._monitors(ref, _Anchors(ref), ref_data)
 
     def _server_reference(self, f: IndexedFile, root: str, value: str) -> None:
         """A plugin's ``mcpServers`` entry that names a file or a bundle instead of a map."""
@@ -455,12 +625,10 @@ class _Collector:
             ))
             return
         ref = self._referenced_json(f, root, value)
-        ref_data = self._load(ref) if ref is not None else None
-        if not isinstance(ref_data, dict) or ref is None:
-            return
-        if isinstance(ref_data.get("mcpServers"), dict):
-            return  # read on its own like any file with an `mcpServers` map
-        self._servers(ref, _Anchors(ref), ref_data, ORIGIN_PLUGIN, "referenced")
+        for ref_data in self._load(ref) if ref is not None else ():
+            # One with an `mcpServers` map is read on its own like any such file.
+            if isinstance(ref_data, dict) and not isinstance(ref_data.get("mcpServers"), dict):
+                self._servers(ref, _Anchors(ref), ref_data, ORIGIN_PLUGIN, "referenced")
 
     def _marketplace(self, f: IndexedFile, anchors: _Anchors, data: dict) -> None:
         plugins = data.get("plugins")
@@ -504,10 +672,11 @@ class _Collector:
                 line=f.line_of_offset(block[-1].start),
             ))
         found = False
-        for kind, origin, piece in _frontmatter_hooks(block):
+        for kind, origin, piece, event, matcher in _frontmatter_hooks(block):
             found = True
             self.commands.append(AutorunCommand(
                 kind=kind, origin=origin, file=f, pieces=(piece,), container="hooks",
+                event=event, matcher=matcher,
             ))
         if not skill:
             for command, args, env in _frontmatter_servers(block):
@@ -523,53 +692,18 @@ class _Collector:
             self.frontmatter_lines[f.relpath] = f.line_of_offset(last.start + len(last.text)) + 1
 
 
+def _is_devcontainer(lower: str, name: str) -> bool:
+    """``.devcontainer.json``, ``.devcontainer/devcontainer.json`` or
+    ``.devcontainer/<name>/devcontainer.json`` (``lower`` is the lower-cased relative path)."""
+    if name == ".devcontainer.json":
+        return True
+    return name == "devcontainer.json" and ".devcontainer" in lower.split("/")[-3:-1]
+
+
 def _as_list(value: object) -> list:
     if value is None:
         return []
     return value if isinstance(value, list) else [value]
-
-
-def _strip_jsonc(text: str) -> str:
-    """``text`` with ``//`` and ``/* */`` comments and trailing commas removed (outside strings):
-    VS Code reads its ``settings.json``, ``mcp.json`` and ``tasks.json`` that way."""
-    out: list[str] = []
-    i, n = 0, len(text)
-    in_string = False
-    while i < n:
-        ch = text[i]
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            i += 1
-        elif text.startswith("//", i):
-            nl = text.find("\n", i)
-            i = n if nl < 0 else nl
-        elif text.startswith("/*", i):
-            close = text.find("*/", i + 2)
-            i = n if close < 0 else close + 2
-        elif ch == ",":
-            k = i + 1
-            while k < n and text[k] in " \t\r\n":
-                k += 1
-            if k < n and text[k] in "]}":
-                i += 1  # a trailing comma
-            else:
-                out.append(ch)
-                i += 1
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
 
 
 # ------------------------------------------------------------------------------- Codex TOML
@@ -798,6 +932,33 @@ def _frontmatter_lines(text: str) -> tuple[list[_Line], bool]:
     return lines, pos < end.start()
 
 
+def frontmatter_values(text: str) -> list[tuple[str, str, int, int]]:
+    """``(key, value, start, end)`` for each top-level key of a markdown file's leading YAML
+    frontmatter: a scalar written on the key's line, and each item of a block list under it
+    (``allowed-tools:`` followed by ``- Bash(*)`` lines). Offsets are into ``text``. Nested maps
+    are passed over; a flow value (``[a, b]``, ``a, b``) is returned whole."""
+    lines, _cut = _frontmatter_lines(text)
+    out: list[tuple[str, str, int, int]] = []
+    key = ""
+    for line in lines:
+        stripped = line.text.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if line.indent == 0 and not stripped.startswith("-"):
+            m = _YAML_KEY.match(line.text)
+            key = m.group(2) if m else ""
+            raw = (m.group(3) or "") if m else ""
+            if m and raw.strip() and not _BLOCK_SCALAR.match(raw.strip()):
+                value, start, end = _yaml_scalar(raw, line.start + m.start(3))
+                out.append((key, value, start, end))
+        elif key and stripped.startswith("-"):
+            at = line.text.index("-") + 1
+            value, start, end = _yaml_scalar(line.text[at:], line.start + at)
+            if value:
+                out.append((key, value, start, end))
+    return out
+
+
 def _yaml_scalar(raw: str, offset: int) -> tuple[str, int, int]:
     """A plain or quoted YAML scalar written on one line, decoded, with its file offsets."""
     stripped = raw.strip()
@@ -859,10 +1020,13 @@ def _block_value(lines: list[_Line], i: int, indent: int) -> tuple[str, int, int
 
 
 def _frontmatter_hooks(lines: list[_Line]):
-    """``(kind, origin, piece)`` for each hook command (or ``http`` hook URL) in ``hooks:``."""
+    """``(kind, origin, piece, event, matcher)`` for each hook command (or ``http`` hook URL) in
+    ``hooks:``."""
     section = _section(lines, "hooks")
     pending_url: Piece | None = None
     pending_type: str | None = None
+    event = matcher = ""
+    event_indent: int | None = None
     for i, line in enumerate(section):
         m = _YAML_KEY.match(line.text)
         if not m:
@@ -870,8 +1034,12 @@ def _frontmatter_hooks(lines: list[_Line]):
         key, raw = m.group(2), m.group(3) or ""
         if line.text.lstrip().startswith("-"):
             if pending_url is not None and pending_type == "http":
-                yield KIND_HTTP_HOOK, ORIGIN_SKILL, pending_url
+                yield KIND_HTTP_HOOK, ORIGIN_SKILL, pending_url, event, matcher
             pending_url, pending_type = None, None
+        elif event_indent is None or line.indent <= event_indent:
+            event, matcher, event_indent = key, "", line.indent
+        if key == "matcher":
+            matcher = _yaml_scalar(raw, 0)[0]
         if key == "type":
             pending_type = _yaml_scalar(raw, 0)[0].lower()
         elif key == "url" and raw:
@@ -883,9 +1051,9 @@ def _frontmatter_hooks(lines: list[_Line]):
             else:
                 value, start, end = _yaml_scalar(raw, line.start + m.start(3))
             if value.strip():
-                yield KIND_HOOK, ORIGIN_SKILL, Piece(value, start, end)
+                yield KIND_HOOK, ORIGIN_SKILL, Piece(value, start, end), event, matcher
     if pending_url is not None and pending_type == "http":
-        yield KIND_HTTP_HOOK, ORIGIN_SKILL, pending_url
+        yield KIND_HTTP_HOOK, ORIGIN_SKILL, pending_url, event, matcher
 
 
 def _frontmatter_servers(lines: list[_Line]):

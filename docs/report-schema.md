@@ -23,7 +23,7 @@ It is the stable, machine-readable contract for any consumer: CI scripts, dashbo
 that imports the engine and returns `Report.to_dict()`.
 
 > **Formal contract:** [`report.schema.json`](report.schema.json) (JSON Schema, report
-> schema version **1.10**) is the machine-readable source of truth. Consumers should validate
+> schema version **1.15**) is the machine-readable source of truth. Consumers should validate
 > against it. `tests/test_report_schema.py` guards it: any change to the report shape that is
 > not reflected in the schema fails CI, forcing a deliberate `REPORT_SCHEMA_VERSION` bump.
 > See [releasing.md](releasing.md) for version-bump rules.
@@ -61,7 +61,8 @@ radius of a compromise, not only whether a secret exists.
     "type": "npm_package",
     "source": "/abs/path/or/url",
     "version": "0.0.1",
-    "download_url": "https://registry.npmjs.org/evil-npm-pkg/-/evil-npm-pkg-0.0.1.tgz"
+    "download_url": "https://registry.npmjs.org/evil-npm-pkg/-/evil-npm-pkg-0.0.1.tgz",
+    "artifact_sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
   },
   "risk_score": 100,
   "risk_level": "critical",
@@ -80,11 +81,12 @@ radius of a compromise, not only whether a secret exists.
 ### `component`
 | Field | Type | Notes |
 |-------|------|-------|
-| `name` | string | From `package.json`/`pyproject` or directory name |
+| `name` | string | The registry's name for an `npm:`, `pypi:`, `vscode:` or `openvsx:` source; otherwise from `package.json`/`pyproject` or directory name |
 | `type` | string | `npm_package`, `python_package`, `vscode_extension` (a `package.json` declaring `engines.vscode`, at the root or in the `extension/` folder of an unpacked `.vsix`), `mcp_server`, `agent_skill` (a folder with a `SKILL.md`), `ai_component` (a folder with an `AGENTS.md` or `CLAUDE.md`), `go_project`, `java_project`, `directory` (a local folder or clone with none of these), or `project` (an archive or single file with none of these). Treat an unknown value as `directory`: new types can be added |
 | `source` | string | Resolved local path or the original URL |
-| `version` | string | From manifest if available, else `""` |
+| `version` | string | The version the registry served for an `npm:`, `pypi:`, `vscode:` or `openvsx:` source; otherwise from manifest if available, else `""`. When the manifest of a registry package names another version, `needs_review` has a note, which does not affect the score |
 | `download_url` | string \| null | The distribution artifact fetched for an npm/PyPI source; `null` for git and local sources (added in 1.2) |
+| `artifact_sha256` | string \| null | SHA-256 of the scanned archive: the npm or PyPI file as downloaded, or the local archive. Compare it with `sha256sum` of your file, or with the hash PyPI lists. `null` for a folder, a git source and an editor extension (added in 1.15) |
 
 ### `risk_score` / `risk_level`
 - `risk_score`: integer 0–100.
@@ -101,8 +103,10 @@ What the plugin and `guard` act on: malicious indicators block whatever the scor
 | `has_malicious_indicators` | boolean | `true` when a `malicious_indicator` finding fired |
 | `reasons` | array | Up to three strings naming the findings that explain the verdict |
 | `malicious_indicators` / `risky_constructs` / `exposed_secrets` / `capabilities` | integer | Findings per threat class (`exposed_secrets` counts the `exposure` class, added in 1.6) |
+| `not_analyzed` | array | Present only when part of the component was not read: `{"reason": "skipped_folders", "text": "1 folder not read (vendored code)", "why": "..."}`, one entry per kind of gap. `text` and `why` are fixed wording with counts and never hold a name from the component; the `needs_review` notes name the files. A low verdict's headline then starts with `Partially analyzed` or `Not analyzed` (added in 1.14) |
 | `unanalyzed_code` | object | Present only when the component ships source in a language whose behavior is not analyzed yet, e.g. `{"Go": 12}`; a low verdict then says the analysis was partial (added in 1.7) |
 | `unanalyzed_files` | object | Present only when shipped (non-test) code files were not read at all, counted by reason: `too_large` (over the 2 MiB cap, or a too-large script npm runs at install) and `minified` (a bundle; a `.min` copy next to its readable source is not counted), e.g. `{"minified": 2}`. Data files and assets are not counted. A low verdict then says the analysis was partial; the score is unchanged (added in 1.8) |
+| `unverified_artifacts` | array | Present only when the component runs prebuilt container images that its own files do not build (named in compose files, Kubernetes/Helm manifests, dev containers, Dockerfile `FROM`, MCP `docker run` commands), up to 20: `{"kind": "image", "ref": "quickmirror/lumen", "file": "docker-compose.yml"}`. Docker official images (`postgres`, `node`, ...) are left out, as are images a compose service builds (`build:`) and images the repository's own build publishes. The images are not pulled, so their contents are not checked. When one carries the project's own name, a low verdict says so. The score is unchanged (added in 1.11) |
 
 ### `capabilities`
 Object keyed by capability name; each value is a list of **evidence** objects.
@@ -171,11 +175,13 @@ Low-confidence or un-evidenced signals. **Never affects the score.**
 | `files_skipped_large` | integer | Files over the size cap skipped |
 | `scanners_run` | array | Scanner names that ran |
 | `findings_by_severity` | object | Counts per severity |
+| `mcp_tools` | array | One entry per MCP tool the files define (a JSON tool listing, a Python `.tool` decorator, a JS/TS `server.tool` / `registerTool` call): `name`, `file`, `description_sha256`, `schema_sha256` (first 16 hex characters). `skilltotal diff` compares the two sides' lists to report tool definitions that changed. At most 500 entries; empty when the component defines no tools (added in 1.12) |
 | `suppressed_count` | integer | Evidence occurrences removed via `--baseline` or an inline `skilltotal:ignore` marker (honored only for `scan` of a local directory; a marker never removes a malicious indicator) |
 | `baseline` | string | Optional; present only when `scan` applied a baseline file (`--baseline`, or `baseline` in `.skilltotal.toml`): its path (added in 1.9) |
 | `baseline_suppressed_count` | integer | Optional; present only when a baseline was applied: how many of the `suppressed_count` occurrences the baseline removed. The rest were inline markers (added in 1.9) |
 | `baseline_suppressed_malicious` | array of string | Optional; present only when the baseline removed evidence of a malicious-indicator rule: those rule ids, sorted. The verdict and the gates no longer see them; the text report names them on its `Baseline` line and the CLI warns on stderr (added in 1.10) |
 | `config_applied` | object | Optional; present only when `scan` applied a `.skilltotal.toml`: `path`, and the number of `exclude` globs, `ignore` rule ids and `policy` entries it set, plus `fail_on` / `fail_on_score` when it sets them (added in 1.8), and `baseline`, the path as the config writes it (added in 1.9) |
+| `config_hidden` | object | Optional; present only when a `.skilltotal.toml` that `scan` found by itself in the current folder keeps findings out of the report: `config` (its path), `findings` and `capabilities` (rules with hidden evidence, risk and capability), `malicious_indicators` (how many of `findings` are one), `highest_severity` (only with `findings`), `excluded_files`, `unchecked_files` (excluded files the check left out) and `complete` (`false` when there are some), and `rules`: at most 20, each with `id`, `title`, `severity`, `threat_class`, `hidden_by` (`exclude`, `ignore`, `policy`, `baseline`; empty for a combination whose inputs are hidden), `occurrences` and up to 5 `evidence` objects. A hidden malicious indicator, a hidden risk of medium severity or above, or an incomplete check is also named in `verdict.headline`. Score, level, `findings[]` and exit codes are those of the applied config (added in 1.13) |
 
 ### Invariants (guaranteed by the engine)
 
@@ -206,7 +212,9 @@ A malicious indicator keeps its own severity's level, so a medium one (such as
 `relationships`. A location's `uri` is the evidence path, percent-encoded as a relative URI
 reference. `--sarif-uri-prefix PATH` puts the scanned folder in front of it (paths relative to
 the repository root, for Code Scanning), and `--sarif-category NAME` sets
-`runs[0].automationDetails.id` to `NAME/`.
+`runs[0].automationDetails.id` to `NAME/`. When a config found in the current folder hides findings,
+`runs[0].properties.config_hidden` holds the same object as the JSON report's
+`metadata.config_hidden`; the hidden findings are not results, so they raise no alert.
 
 ## Diff (JSON)
 
@@ -214,7 +222,7 @@ the repository root, for Code Scanning), and `--sarif-category NAME` sets
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `old`, `new` | object | Each side: `component` (`name`, `version`, `type`, `source`), `risk_score`, `risk_level`, `verdict_level`, `engine_version`, `ruleset_version` |
+| `old`, `new` | object | Each side: `component` (`name`, `version`, `type`, `source`), `risk_score`, `risk_level`, `verdict_level`, `engine_version`, `ruleset_version`, and `config_hidden` (as in a report's `metadata`) when a config inside that side's folder hid findings |
 | `risk_score_delta` | integer | New score minus old score |
 | `verdict_changed` | boolean | `true` when the verdict level differs |
 | `new_findings` | array | Findings whose rule fires only in the new version, as full finding objects, most severe first |
@@ -223,6 +231,7 @@ the repository root, for Code Scanning), and `--sarif-category NAME` sets
 | `capabilities_added`, `capabilities_removed` | array of string | Capability names |
 | `ruleset_mismatch` | boolean | `true` when the two sides were scanned with different rulesets, so some changes may come from the rules rather than the component |
 | `coverage_gaps_added` | array | `needs_review` notes that say part of the new version was not analyzed, which the old version did not have. A finding that disappeared with such a part may only be out of view |
+| `mcp_tools_changed` | array | MCP tools added, removed or changed between the two versions: `name`, `file`, `change` (`added`, `removed`, `changed`) and `changed` (`description`, `schema`). Compared from each side's `metadata.mcp_tools`; empty when a side was saved by an engine that did not record it. Not a finding and not counted by `--fail-on-new` |
 | `summary` | string | One line for a person |
 
 `--fail-on-new` counts `new_findings` and the entries of `changed_findings` that have
@@ -242,6 +251,7 @@ the repository root, for Code Scanning), and `--sarif-category NAME` sets
 | `verdict` | object | The scan report's [`verdict`](#verdict) |
 | `capabilities` | array of string | Capability names |
 | `accepted` | object | Present only when an accept file removed findings ([below](#accepted)) |
+| `release_age` | object | Present only with a minimum release age ([below](#release_age)) |
 
 ## `inventory` and `guard --installed` JSON
 
@@ -258,12 +268,13 @@ Both print an array with one object per installed component. Every object has:
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `decision` | string | `allow`, `block`, or why it was not checked: `remote`, `risky`, `not scanned`, `error`, `this scanner` (SkillTotal's own MCP server) |
+| `decision` | string | `allow`, `block`, or why it was not checked: `remote`, `risky`, `not scanned`, `error`, `this scanner` (SkillTotal's own MCP server), `age not known` (scanned, nothing blocks it, but a minimum release age is set and a component on disk has no known age) |
 | `risk_level` | string | For a scanned component |
 | `reasons` | array of string | For a scanned component: why it blocks; empty when allowed |
 | `note` | string | For a component that was not checked: why |
 | `secrets` | array of string | Present when its config entry holds inline secrets, redacted |
 | `drift`, `accepted` | object | Present when they apply ([below](#drift)) |
+| `release_age` | object | For a scanned component, with a minimum release age ([below](#release_age)) |
 
 `inventory` adds:
 
@@ -303,6 +314,21 @@ Present when an accept file removed findings from the component's scan
 | `reason` | string | The entry's reason (the reasons of several entries are joined with `; `) |
 | `expires` | string | Optional; the earliest `expires` date of the entries used |
 | `accepted_by` | string | Optional |
+
+### `release_age`
+
+Printed by `guard` when a [minimum release age](cli.md#minimum-release-age) is set. It is not part of
+the scan report and does not change its score or verdict:
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `status` | string | `old enough`, `too new`, `unknown`, or `accepted` (let through by an accept file) |
+| `version` | string \| null | The registry's version of the release; `null` when no registry names one |
+| `published` | string \| null | When the registry published it (ISO 8601, UTC); `null` when not known |
+| `age_days` | integer \| null | Whole days since then |
+| `min_age_days` | number | The limit |
+| `why` | string | Present when the age is not known: why |
+| `accepted_reason` | string | Present when `status` is `accepted`: the reason in the accept file |
 
 ## AI-BOM properties
 

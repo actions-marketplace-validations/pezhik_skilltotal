@@ -31,12 +31,18 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from skilltotal import ENGINE_VERSION, RULESET_VERSION, engine
-from skilltotal.collector import detect_component
-from skilltotal.owasp import OWASP_BY_RULE
+# Measure the engine in this checkout. Run as a script, Python puts this folder first on the path,
+# not the repository, so an installed engine (an editable install of another worktree) was measured
+# instead and the report described the wrong code.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from skilltotal import ENGINE_VERSION, RULESET_VERSION, engine  # noqa: E402
+from skilltotal.collector import detect_component  # noqa: E402
+from skilltotal.owasp import OWASP_BY_RULE  # noqa: E402
 
 CORPUS_ROOT = Path(__file__).resolve().parent.parent / "eval_corpus"
 # The rule ids each recall/precision sample reports, as committed: see expected_findings().
@@ -357,9 +363,10 @@ def _ratio(hit: int, total: int) -> str:
 
 def _rule_coverage_markdown(coverage: dict[str, dict], misses: list[str]) -> list[str]:
     lines = [
-        "## Rule coverage (rules mapped to an OWASP class)",
+        "## Rule coverage (rules mapped to an OWASP class, and rules with their own samples)",
         "",
-        "Each rule mapped to an OWASP class, with the corpus samples it fired on. Rule samples "
+        "Each rule mapped to an OWASP class or with samples of its own, with the corpus samples it "
+        "fired on. Rule samples "
         "under `tests/eval_corpus/rules/<rule>/` test the rule itself: a `fires/` sample must "
         "trigger it and a `silent/` look-alike must not. Rule samples are not part of recall or "
         "precision: a capability rule adds nothing to the score, and one risky construct alone "
@@ -385,7 +392,7 @@ def _rule_coverage_markdown(coverage: dict[str, dict], misses: list[str]) -> lis
     ]
     lines += [
         "",
-        f"{len(rows) - len(unexercised)} of {len(rows)} rules fire on at least one sample.",
+        f"{len(rows) - len(unexercised)} of {len(rows)} rules mapped to OWASP fire on a sample.",
     ]
     if unexercised:
         lines.append("Fired on no sample: " + ", ".join(f"`{r}`" for r in unexercised) + ".")

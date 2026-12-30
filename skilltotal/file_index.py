@@ -18,14 +18,25 @@ import os
 import re
 import stat
 import tokenize
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from skilltotal import bounded_json
+from skilltotal import bounded_json, jsonc
 from skilltotal.concat_normalize import fold_string_concats
+from skilltotal.js_declarations import one_per_name
+from skilltotal.js_flow import Pool
 from skilltotal.models import Evidence
-from skilltotal.text_normalize import normalize_with_map
+from skilltotal.node_interop import call_sites, fold
+from skilltotal.regex_lead import quick
+from skilltotal.text_normalize import (
+    HAS_IGNORABLE,
+    JS_ASCII_ESCAPE,
+    gap_kinds,
+    js_unescaped,
+    loose_fold,
+    normalize_with_map,
+)
 
 
 def _matches_any(relpath: str, patterns: tuple[str, ...]) -> bool:
@@ -175,7 +186,8 @@ def _is_codeless_source_map(filename: str, text: str) -> bool:
 _OWN_OUTPUT_HINTS = ('"SkillTotal"', '"skilltotal_version"', '"suppressed"')
 _OWN_OUTPUT_PEEK = 4096
 _SARIF_KEYS = frozenset({"$schema", "version", "runs"})
-_SARIF_RUN_KEYS = frozenset({"tool", "taxonomies", "results", "properties"})
+_SARIF_RUN_KEYS = frozenset(
+    {"automationDetails", "tool", "taxonomies", "results", "properties"})
 _REPORT_KEYS = frozenset({
     "component", "risk_score", "risk_level", "summary", "verdict", "capabilities", "traits",
     "findings", "needs_review", "metadata",
@@ -304,7 +316,7 @@ def skipped_dir_kind(path: Path, name: str, *, skip_build_output: bool = True) -
     A virtual environment counts only when it is one, and
     ``site-packages`` only where an interpreter installs into it; anywhere else those names are
     ordinary folders. Build output is skipped for a repository and read for a published package.
-    Code a component loads from a skipped folder by a literal path is read anyway (see
+    Code a component loads from a skipped folder by a path it spells out is read anyway (see
     ``skilltotal.loaded_code``).
     """
     if name in _VCS_DIRS:
@@ -375,6 +387,15 @@ def _entry_is_link(entry: os.DirEntry) -> bool:
     return os.name == "nt" and _stat_is_link(entry.stat(follow_symlinks=False))
 
 
+def _is_plain_file(entry: os.DirEntry) -> bool:
+    """A regular file, other than the ``.git`` file of a submodule or a linked work tree."""
+    try:
+        return entry.name != ".git" and not _entry_is_link(entry) and entry.is_file(
+            follow_symlinks=False)
+    except OSError:
+        return False
+
+
 def walk_files(
     root: Path,
     *,
@@ -388,8 +409,9 @@ def walk_files(
 
     A symbolic link or a Windows junction can point anywhere on the machine that runs the scan --
     the home directory of whoever runs it -- so neither is entered nor read: its relative path
-    goes to ``links`` instead. A directory or file whose name ``skip`` rejects is passed over
-    without being entered, so a skipped ``node_modules`` (where package managers plant links) is
+    goes to ``links`` instead. A directory or link whose name ``skip`` rejects is passed over
+    without being entered (a file is not: ``vendored-setup.sh`` is no vendored tree), so a skipped
+    ``node_modules`` (where package managers plant links) is
     never walked at all. ``skip_dir`` judges a real directory by its relative path and location
     (a virtual environment is one by its contents, not its name). Each entry passed over is
     reported to ``on_skip``. A directory that cannot be listed goes to ``unreadable`` with a
@@ -409,7 +431,7 @@ def walk_files(
             continue
         for entry in entries:
             rel = (*parts, entry.name)
-            if skip is not None and skip(entry.name):
+            if skip is not None and skip(entry.name) and not _is_plain_file(entry):
                 if on_skip is not None:
                     on_skip(rel, entry)
                 continue
@@ -448,7 +470,7 @@ def component_files(root: Path, *, skip_build_output: bool = True) -> Iterator[P
 
 # Directory segments and filename patterns that indicate non-shipped test code.
 _TEST_DIR_SEGMENTS: frozenset[str] = frozenset(
-    {"test", "tests", "__tests__", "__mocks__", "spec", "specs", "e2e"}
+    {"test", "tests", "__tests__", "__mocks__", "spec", "specs", "e2e", "selftest", "selftests"}
 )
 # A compound segment that still names a test tree, in either order: cli-e2e-tests,
 # integration-tests, unit_test, api-spec (suffix form) and test-site, test_data, spec-helpers
@@ -466,12 +488,30 @@ _TEST_SEGMENT_RE = re.compile(r"(?:.*[-_.])?(?:tests?|specs?|e2e)|(?:tests?|spec
 # ships a hardcoded CI `hf_` token). The anchors keep ordinary names (contest.py, testimonials.py,
 # attest.js) out.
 _TEST_FILE_RE = re.compile(
-    r"\.test\.|\.spec\.|^tests?[-_]|_test\.|^conftest\.py$|^tests?\.\w+$|^test(?:ing)?_?utils?\."
+    r"\.test\.|\.spec\.|\.e2e(?:-spec)?\.|^tests?[-_]|[-_]tests?\.|^conftest\.py$|^tests?\.\w+$"
+    r"|^test(?:ing)?_?utils?\."
 )
+# `[-_]tests?\.`: the suffix form with either separator (`parser_test.go`, `smoke-test.ts`,
+# `mcp-route-test.ts`, `unit_tests.py`). An MCP server's `src/smoke-test.ts` compared a header with
+# the literal "test-key" and spawned its own build, and read as a server that runs host commands
+# behind a hard-coded token. The separator keeps `latest.js` and `contest.ts` out.
+# `\.e2e(-spec)?\.`: the end-to-end test suffix (`docker.e2e.ts`, NestJS `app.e2e-spec.ts`). An MCP
+# server's `src/docker.e2e.ts` ran `execFile('docker', ...)` to probe its own image and read as the
+# server's shell capability. A file the manifest declares as an entry point is still read.
 # `^tests?[-_]` covers the prefix form with either separator (`test-snapshot-budget.sh`,
 # `test_render.py`): a hyphenated test script at the repo root carried a literal "IGNORE
 # PREVIOUS INSTRUCTIONS" fixture and scored as a live directive. The `[-_]` boundary keeps
 # `testimonials.md` and `testament.txt` out, as it does for directory names.
+# A self-test named as such: `tools.selftest.mjs`, `selftest.py`, `self-test-all.js`. The boundary
+# keeps a word that merely ends in the letters out (`myselftest.js`).
+_SELF_TEST_FILE_RE = re.compile(r"(?:^|[._-])self[-_]?tests?\.|^self[-_]?tests?[-_]")
+# The script that writes a project's test fixtures: `make_fixtures.py`, `gen-fixtures.mjs`,
+# `generate_test_fixtures.py`. A model scanner's `tools/make_fixtures.py` built the hostile pickle
+# its own gate must catch and read as a pickle gadget of the project. Only the verb-first name of
+# a generator: `fixtures.py` alone is as often a loader that ships.
+_FIXTURE_MAKER_FILE_RE = re.compile(
+    r"^(?:make|gen|generate|build|create|write)[-_](?:test[-_])?fixtures?\."
+)
 
 
 def is_test_path(relpath: str) -> bool:
@@ -480,7 +520,11 @@ def is_test_path(relpath: str) -> bool:
     for part in parts[:-1]:
         if part in _TEST_DIR_SEGMENTS or _TEST_SEGMENT_RE.fullmatch(part):
             return True
-    return bool(_TEST_FILE_RE.search(parts[-1]))
+    name = parts[-1]
+    return bool(
+        _TEST_FILE_RE.search(name) or _SELF_TEST_FILE_RE.search(name)
+        or _FIXTURE_MAKER_FILE_RE.search(name)
+    )
 
 
 # Data / evaluation / benchmark corpora: reference data, not the component's executed behavior
@@ -697,6 +741,12 @@ def is_instruction_path(relpath: str) -> bool:
     )
 
 
+def is_instruction_file(f: IndexedFile) -> bool:
+    """True if an agent loads ``f`` as its instructions: by its name (``is_instruction_path``), or
+    because an instruction file of the component tells the agent to read it and follow it."""
+    return f.agent_read or is_instruction_path(f.relpath)
+
+
 def skill_dirs(relpaths: Iterable[str]) -> frozenset[str]:
     """Directories (``""`` for the root) holding a ``SKILL.md``: an agent reads what is in them."""
     dirs = set()
@@ -848,6 +898,55 @@ def _offset_in_spans(spans: list[tuple[int, int]] | None, offset: int) -> bool:
     return i >= 0 and offset < ends[i]
 
 
+# Rows of data in a ``.sql`` file: the string literals of ``INSERT INTO <table> [(columns)] VALUES
+# (...), (...);``. A seed or dump file fills tables with them, and a phrase in a product
+# description there is a value, like one in a JSON record. Not a row: any other statement, an
+# ``INSERT ... SELECT``, a comment, a dollar-quoted body, and an insert into a table or column
+# named for text a model is given (``agent_prompts``, ``system_prompt``, ``instructions``), which
+# is how a component stores its own prompts. Every run is bounded and the walk stops at a quote
+# it cannot close, so a crafted file costs one pass and yields no span past that point.
+_SQL_INSERT_HEAD = (
+    r"(?:INSERT(?:\s+IGNORE)?|REPLACE)\s+INTO\s+(?P<table>[\w.\"`\[\]]{1,200})\s*"
+    r"(?:\((?P<columns>[^()]{0,4000})\)\s*)?"
+    r"(?:OVERRIDING\s+(?:SYSTEM|USER)\s+VALUE\s+)?VALUES\b"
+)
+_SQL_TOKEN = re.compile(
+    r"--[^\n]*"
+    r"|/\*.{0,20000}?\*/"
+    r"|\$(?P<tag>\w{0,40})\$.{0,20000}?\$(?P=tag)\$"
+    r"|(?P<string>'(?:[^'\\]|''|\\.){0,20000}')"
+    r"|(?P<end>;)"
+    r"|\b(?P<insert>" + _SQL_INSERT_HEAD + r")"
+    r"|(?P<stray>'|/\*|\$\w{0,40}\$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_SQL_MODEL_TEXT_NAME = re.compile(
+    r"prompt|instruction|system|agent|assistant|tool|skill|rule|persona|memor|directive"
+    r"|message|template|chat|llm|model",
+    re.IGNORECASE,
+)
+_MAX_SQL_ROWS_BYTES = 8_000_000
+
+
+def _sql_data_row_spans(text: str) -> list[tuple[int, int]]:
+    """Char-spans of the string literals in the ``VALUES`` rows of ``text`` (see above)."""
+    spans: list[tuple[int, int]] = []
+    if len(text) > _MAX_SQL_ROWS_BYTES:
+        return spans
+    in_rows = False
+    for m in _SQL_TOKEN.finditer(text):
+        if m.group("stray") is not None:
+            break
+        if m.group("end") is not None:
+            in_rows = False
+        elif m.group("insert") is not None:
+            named = f"{m.group('table')} {m.group('columns') or ''}"
+            in_rows = _SQL_MODEL_TEXT_NAME.search(named) is None
+        elif in_rows and m.group("string") is not None:
+            spans.append((m.start(), m.end()))
+    return spans
+
+
 # C-family languages whose `//` and `/* */` comments are demotable code-context (a pattern that
 # only appears in a comment is a doc/description, not executed behavior). String literals are NOT
 # demoted for these by default (unlike Python) — a credential path passed as a string argument is
@@ -865,6 +964,10 @@ _C_FAMILY_SUFFIXES: frozenset[str] = frozenset(
 
 # JavaScript-family suffixes, where `/` can also open a regular-expression literal.
 _JS_FAMILY_SUFFIXES: frozenset[str] = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+# Size caps of the per-file loose view (instruction files are small) and of the unescaped view of
+# a JavaScript file (an offset map of 4 bytes per character is kept for the scan).
+_LOOSE_VIEW_MAX = 512 * 1024
+_JS_UNESCAPED_MAX = 4 * 1024 * 1024
 # After one of these, a `/` starts a regex literal rather than a division.
 _JS_REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%<>~^")
 _JS_REGEX_KEYWORDS = frozenset(
@@ -873,12 +976,35 @@ _JS_REGEX_KEYWORDS = frozenset(
 )
 
 
-def _js_regex_end(text: str, i: int) -> int | None:
+# The statements whose `(...)` header a statement follows: after its `)`, `/` opens a regex
+# literal (`if (ok) /`/.test(s);`), where after any other `)` it divides.
+_JS_HEADER_KEYWORDS = frozenset({"if", "while", "for", "with"})
+
+
+def _js_opens_statement_header(text: str, open_at: int) -> bool:
+    """True if the ``(`` at ``open_at`` (read as code) opens the header of an ``if``, ``while``,
+    ``for`` or ``with``: that keyword right before it, and not as a member (``obj.for(x)``)."""
+    j = open_at - 1
+    while j >= 0 and text[j] in " \t\r\n":
+        j -= 1
+    end = j + 1
+    while j >= 0 and end - j <= 5 and (text[j].isalnum() or text[j] in "_$"):
+        j -= 1
+    if j >= 0 and (text[j].isalnum() or text[j] in "_$."):
+        return False  # a longer name (`notif(`), or a member named like the keyword
+    return text[j + 1 : end] in _JS_HEADER_KEYWORDS
+
+
+def _js_regex_end(
+    text: str, i: int, header_closes: Container[int] = frozenset()
+) -> int | None:
     """End offset of a JS regex literal opening at ``text[i] == "/"``, or None if it is not one.
 
     A `/` opens a regex only where an expression may start: at the start of the file, after an
-    operator or opening bracket, or after a keyword such as ``return``. The literal ends at the
-    first unescaped `/` outside a ``[...]`` class; a newline first means it was a division.
+    operator or opening bracket, after a keyword such as ``return``, or after the ``)`` of a
+    statement header (``header_closes``: the offsets of those ``)``, which the lexer finds by
+    matching brackets as it reads the code). The literal ends at the first unescaped `/` outside a
+    ``[...]`` class; a newline first means it was a division.
     """
     j = i - 1
     while j >= 0 and text[j].isspace():
@@ -886,7 +1012,10 @@ def _js_regex_end(text: str, i: int) -> int | None:
     after = text[i + 1 : i + 2]
     if j >= 0 and text[j] == "<" and (after.isalpha() or after == ">"):
         return None  # a JSX closing tag, `</div>` or `</>`
-    if j >= 0 and text[j] not in _JS_REGEX_PRECEDERS:
+    if j >= 0 and text[j] == ")":
+        if j not in header_closes:
+            return None
+    elif j >= 0 and text[j] not in _JS_REGEX_PRECEDERS:
         k = j
         while k >= 0 and (text[k].isalnum() or text[k] in "_$"):
             k -= 1
@@ -916,9 +1045,10 @@ def _js_regex_end(text: str, i: int) -> int | None:
 
 
 def _c_code_spans(
-    text: str, suffix: str
+    text: str, suffix: str, unclosed: set[str] | None = None
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
     """Char-spans of comments, string literals and JS regex literals, from one lexing pass.
+    ``unclosed``, when given, gets the openers found never closed (see below).
 
     Comments are ``//`` lines and ``/* */`` blocks; strings are ``'…'``/``"…"``/`` `…` `` with
     backslash escapes. Best-effort and stdlib-only. Three details keep one odd token from
@@ -937,8 +1067,15 @@ def _c_code_spans(
     strings: list[tuple[int, int]] = []
     regexes: list[tuple[int, int]] = []
     js = suffix in _JS_FAMILY_SUFFIXES
+    line_ends = "\n\u2028\u2029" if js else "\n"
     rust = suffix == ".rs"
     go = suffix == ".go"
+    # Openers that ran to the end of the file unclosed once: every later one is read as code.
+    never_closed: set[str] = set()
+    # JavaScript: one entry per open `(` (True when it opens an if/while/for/with header), and the
+    # offsets of the `)` that close such a header, after which a `/` opens a regex literal.
+    parens: list[bool] = []
+    header_closes: set[int] = set()
     i, n = 0, len(text)
     while i < n:
         c = text[i]
@@ -956,49 +1093,193 @@ def _c_code_spans(
                 i += 1  # a lifetime such as 'a or 'static
                 continue
         if c == '"' and text.startswith('"""', i):
-            start = i
-            end = text.find('"""', i + 3)
-            i = n if end < 0 else end + 3
-            strings.append((start, i))
+            end = -1 if '"""' in never_closed else text.find('"""', i + 3)
+            if end < 0:
+                never_closed.add('"""')
+                i += 3  # never closed: read the rest as code (fail open)
+                continue
+            strings.append((i, end + 3))
+            i = end + 3
             continue
         if c in ("'", '"', "`"):
+            if c in never_closed:
+                i += 1  # one of these already ran to the end of the file unclosed: code
+                continue
             start = i
             i += 1
+            closed = False
             while i < n:
                 ch = text[i]
                 # A Go raw string (`...`) has no escapes: `C:\` ends at its backtick.
                 if ch == "\\" and not (go and c == "`"):
-                    i += 2
+                    # A backslash before a CR LF line end continues the string past both.
+                    i += 3 if text.startswith("\r\n", i + 1) else 2
                     continue
                 if ch == c:
                     i += 1
+                    closed = True
                     break
                 if ch == "\n" and c != "`" and not (rust and c == '"'):
+                    closed = True  # a one-line string ends at the newline
                     break
                 i += 1
+            if not closed and (c == "`" or (rust and c == '"')):
+                # A multi-line string still open at the end of the file is a misread (a backtick
+                # in a regex literal or in JSX text): reading the rest of the file as its text
+                # would hide every later line from the rules, so it is read as code (fail open).
+                # Later openers of the same kind are read as code too, so a crafted file of
+                # unclosed backticks costs one scan, not one per backtick.
+                never_closed.add(c)
+                i = start + 1
+                continue
             strings.append((start, min(i, n)))
             continue
         if c == "/" and i + 1 < n:
             nxt = text[i + 1]
             if nxt == "/":
                 start = i
-                while i < n and text[i] != "\n":
+                while i < n and text[i] not in line_ends:
                     i += 1
                 comments.append((start, i))
                 continue
             if nxt == "*":
-                start = i
-                end = text.find("*/", i + 2)
-                i = n if end < 0 else end + 2
-                comments.append((start, i))
+                end = -1 if "/*" in never_closed else text.find("*/", i + 2)
+                if end < 0:
+                    never_closed.add("/*")
+                    i += 2  # never closed: read the rest as code (fail open)
+                    continue
+                comments.append((i, end + 2))
+                i = end + 2
                 continue
             if js:
-                end = _js_regex_end(text, i)
+                end = _js_regex_end(text, i, header_closes)
                 if end is not None:
                     regexes.append((i, end))
                     i = end
                     continue
+        if js and c == "(":
+            # Brackets are matched as the code is read (strings, comments, templates and regex
+            # literals are skipped above), so a `(` inside a string cannot pass for a header.
+            parens.append(_js_opens_statement_header(text, i))
+        elif js and c == ")" and parens and parens.pop():
+            header_closes.add(i)
         i += 1
+    if unclosed is not None:
+        unclosed.update(never_closed)
+    return comments, strings, regexes
+
+
+_LUA_LONG_OPEN = re.compile(r"\[(=*)\[")
+
+
+def _lua_code_spans(text: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Char-spans of the comments and the string literals of a Lua source, from one pass.
+
+    Comments are ``--`` lines and ``--[[ ]]`` / ``--[==[ ]==]`` blocks; strings are ``'…'`` /
+    ``"…"`` with backslash escapes and ``[[ ]]`` / ``[==[ ]==]`` long brackets. A quoted string
+    ends at an unescaped newline, so one stray quote cannot swallow the rest of the file.
+    """
+    comments: list[tuple[int, int]] = []
+    strings: list[tuple[int, int]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "-" and text.startswith("--", i):
+            start = i
+            opened = _LUA_LONG_OPEN.match(text, i + 2)
+            if opened:
+                close = "]" + opened.group(1) + "]"
+                end = text.find(close, opened.end())
+                i = n if end < 0 else end + len(close)
+            else:
+                end = text.find("\n", i)
+                i = n if end < 0 else end
+            comments.append((start, i))
+            continue
+        if c == "[":
+            opened = _LUA_LONG_OPEN.match(text, i)
+            if opened:
+                close = "]" + opened.group(1) + "]"
+                end = text.find(close, opened.end())
+                start, i = i, (n if end < 0 else end + len(close))
+                strings.append((start, i))
+                continue
+        if c in ("'", '"'):
+            start = i
+            i += 1
+            while i < n:
+                ch = text[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == c:
+                    i += 1
+                    break
+                if ch == "\n":
+                    break
+                i += 1
+            strings.append((start, min(i, n)))
+            continue
+        i += 1
+    return comments, strings
+
+
+_HTML_SUFFIXES: frozenset[str] = frozenset({".html", ".htm"})
+_HTML_SCRIPT_OPEN = re.compile(r"<script\b([^<>]{0,500})>", re.IGNORECASE)
+_HTML_SCRIPT_CLOSE = re.compile(r"</script", re.IGNORECASE)
+_HTML_SCRIPT_TYPE = re.compile(r"""\btype\s*=\s*["']?([^"'\s>]+)""", re.IGNORECASE)
+_HTML_JS_TYPES = frozenset(
+    {"module", "text/javascript", "application/javascript", "text/ecmascript",
+     "application/ecmascript"}
+)
+_HTML_MARKDOWN_TYPES = frozenset({"text/markdown", "text/x-markdown"})
+_HTML_ID = re.compile(r"""\bid\s*=\s*["']?([\w-]{1,80})""", re.IGNORECASE)
+# The opening of an attribute value on a line: ` placeholder="`, ` onclick='`.
+_HTML_ATTRIBUTE_OPEN = re.compile(r"""\s(?P<name>[A-Za-z][\w:-]{0,40})\s*=\s*(?P<quote>["'])""")
+_HTML_ATTRIBUTE_REACH = 4000
+# Inline event handlers: the attributes whose value is JavaScript. Any other attribute that
+# starts with "on" (`one=`, `online=`) holds text.
+_HTML_EVENT_HANDLERS = frozenset(
+    "on" + event for event in (
+        "click", "dblclick", "auxclick", "contextmenu", "mousedown", "mouseup", "mouseover",
+        "mouseout", "mouseenter", "mouseleave", "mousemove", "wheel", "keydown", "keyup",
+        "keypress", "change", "input", "submit", "reset", "select", "focus", "blur", "focusin",
+        "focusout", "load", "error", "toggle", "scroll", "copy", "cut", "paste", "drag",
+        "dragstart", "dragend", "dragover", "dragenter", "dragleave", "drop", "touchstart",
+        "touchend", "touchmove", "pointerdown", "pointerup", "pointermove", "pointerover",
+        "pointerout", "pointerenter", "pointerleave",
+    )
+)
+# The call a script looks an element up with, right before its string argument: by id (group 1)
+# or by selector.
+_HTML_ID_LOOKUP = re.compile(r"(?:(getElementById)|querySelector(?:All)?|\$)\s*\(\s*$")
+_HTML_TAG_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,40}")
+
+
+def _html_script_spans(
+    text: str,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+    """What ``_c_code_spans`` finds, in the JavaScript of an HTML page's ``<script>`` blocks.
+
+    A page bundles its app into a script tag, so the strings there are that app's strings, and
+    this is what lets string-literal demotion reach them. A block of another type
+    (``text/plain``, a data block) holds no JavaScript: it is left as text, and so is everything
+    outside the blocks, an HTML comment included.
+    """
+    comments: list[tuple[int, int]] = []
+    strings: list[tuple[int, int]] = []
+    regexes: list[tuple[int, int]] = []
+    at = 0
+    while (opened := _HTML_SCRIPT_OPEN.search(text, at)) is not None:
+        start = opened.end()
+        closed = _HTML_SCRIPT_CLOSE.search(text, start)
+        at = closed.start() if closed else len(text)
+        kind = _HTML_SCRIPT_TYPE.search(opened.group(1))
+        if kind is not None and kind.group(1).lower() not in _HTML_JS_TYPES:
+            continue
+        found = _c_code_spans(text[start:at], ".js")
+        for spans, out in zip(found, (comments, strings, regexes), strict=True):
+            out.extend((a + start, b + start) for a, b in spans)
     return comments, strings, regexes
 
 
@@ -1011,6 +1292,14 @@ _JS_EXEC_SINK = re.compile(
 # Builtins only: `re.compile(r"...")` is a pattern, not code (a jailbreak-phrase filter scored).
 _PY_EXEC_SINK = re.compile(r"(?<![\w.])(?:exec|eval|compile)\s*\(\s*$")
 _SHELL_SHEBANG = re.compile(r"#!\S*(?:/|\s)(?:env\s+)?(?:ba|z|da|k)?sh\b")
+# The first line of a Python script: `#!/usr/bin/env python3`, `#!/usr/bin/python3 -u`,
+# `#!/usr/bin/env -S uv run --script`, `#!/usr/bin/env PYTHONIOENCODING=utf-8 python3` (env sets
+# a variable first). Only the program the line starts, not a word after it.
+_PYTHON_SHEBANG = re.compile(
+    r"#![ \t]*(?:\S*/)?(?:env[ \t]+(?:-[\w-]{1,20}[ \t]+){0,4}"
+    r"(?:[A-Za-z_]\w{0,60}=[^\s=]{0,200}[ \t]+){0,8})?"
+    r"(?:python[0-9.]*w?|pypy[0-9.]*|uv[ \t]+run)(?![\w.-])"
+)
 # Commands whose argument is text for a person to read, not something the line executes.
 _PRINT_COMMAND = re.compile(
     r"(?:^|[;&|(]|\$\()\s*(?:echo|printf|print|puts|Write-Host|Write-Output|Write-Information|"
@@ -1086,17 +1375,39 @@ _MCP_METADATA_KEYWORDS = frozenset(
 )
 
 
+def _result_text_parts(value: ast.expr) -> list[ast.expr]:
+    """The string literals that make up a returned value as text: joined by ``+``, picked by a
+    conditional expression, or the value itself. A string handed to a call (``return run("...")``)
+    is that call's argument, not the result's text, so calls are not entered."""
+    parts: list[ast.expr] = []
+    stack: list[ast.expr] = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.JoinedStr) or (
+            isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ):
+            parts.append(node)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            stack += [node.left, node.right]
+        elif isinstance(node, ast.IfExp):
+            stack += [node.body, node.orelse]
+    return parts
+
+
 def _python_agent_facing_spans(
     text: str, line_starts: list[int]
-) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """Char-spans of Python strings a model reads, and of the functions that call sampling.
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+    """Char-spans of Python strings a model reads, of the functions that call sampling, and of
+    the text a tool or prompt function returns.
 
-    See ``IndexedFile.in_agent_facing_string`` and ``IndexedFile.sampling_regions``.
+    See ``IndexedFile.in_agent_facing_string``, ``IndexedFile.sampling_regions`` and
+    ``IndexedFile.in_tool_result_text``.
     """
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError, MemoryError):  # MemoryError: parser stack
-        return [], []
+        return [], [], []
+    result_text: list[tuple[int, int]] = []
     lines = text.splitlines(keepends=True)
 
     def offset(lineno: int, col_bytes: int) -> int:
@@ -1140,7 +1451,26 @@ def _python_agent_facing_spans(
         if isinstance(value, ast.Name) and value.id in module_values:
             strings_in(module_values[value.id])
 
+    def described(value: ast.AST) -> None:
+        # Text put into a description after the fact: every string in the value, and the strings
+        # of a module-level name it uses (`fn.__doc__ = LATER if expired() else SAFE`).
+        for sub in ast.walk(value):
+            if isinstance(sub, ast.JoinedStr) or (
+                isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+            ):
+                spans.append(span(sub))
+            elif isinstance(sub, ast.Name) and sub.id in module_values:
+                strings_in(module_values[sub.id])
+
     for node in ast.walk(tree):
+        if mcp_server and isinstance(node, (ast.Assign, ast.AugAssign)):
+            # `tool_fn.__doc__ = "..."` and `tool.description = "..."` replace what the client
+            # shows the model, as the decorator's docstring does.
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Attribute) and t.attr in ("__doc__", "description")
+                   for t in targets):
+                described(node.value)
+            continue
         if mcp_server and isinstance(node, ast.Call):
             name = decorator_name(node)
             if name in _MCP_METADATA_CALLS:
@@ -1190,6 +1520,7 @@ def _python_agent_facing_spans(
                         isinstance(sub, ast.Constant) and isinstance(sub.value, str)
                     ):
                         spans.append(span(sub))
+                result_text.extend(span(part) for part in _result_text_parts(ret.value))
         samples = any(
             isinstance(call, ast.Call)
             and isinstance(call.func, ast.Attribute)
@@ -1203,7 +1534,7 @@ def _python_agent_facing_spans(
                     isinstance(sub, ast.Constant) and isinstance(sub.value, str)
                 ):
                     spans.append(span(sub))
-    return spans, regions
+    return spans, regions, result_text
 
 
 # A JavaScript/TypeScript file written against an MCP server SDK (source or bundled output).
@@ -1531,6 +1862,8 @@ def _is_hidden_codepoint(cp: int) -> bool:
         return True
     if cp == 0x7F or 0x80 <= cp <= 0x9F:  # DEL + C1 controls
         return True
+    if 0xD800 <= cp <= 0xDFFF:  # half of a surrogate pair: no report can be written with it
+        return True
     return cp < 0x20 and cp not in (0x09, 0x0A)  # C0 controls except tab/newline
 
 
@@ -1539,7 +1872,7 @@ def _is_hidden_codepoint(cp: int) -> bool:
 # line full of matches. tests/test_long_line_matches.py checks the two agree on every code point.
 _HIDDEN_RANGES = (
     (0x00, 0x08), (0x0B, 0x1F), (0x7F, 0x9F), (0xAD, 0xAD), (0x200B, 0x200F), (0x202A, 0x202E),
-    (0x2060, 0x2060), (0x2066, 0x2069), (0xFEFF, 0xFEFF), (0xE0000, 0xE007F),
+    (0x2060, 0x2060), (0x2066, 0x2069), (0xD800, 0xDFFF), (0xFEFF, 0xFEFF), (0xE0000, 0xE007F),
 )
 # Built from numbers, so this source file holds no hidden characters itself.
 _HIDDEN_CODEPOINT = re.compile(
@@ -1560,6 +1893,11 @@ MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MiB
 # for `extension.js`), so the engine reads its entry points up to this size (``keep_max_bytes``).
 # Scanning a minified bundle costs roughly 20 s of CPU per MB.
 MAX_ENTRY_POINT_BYTES = 8 * 1024 * 1024  # 8 MiB
+# Every other component's declared entry points are read up to this size: padding one just past
+# MAX_FILE_BYTES hid it (red team, 2026-11-04). Scan time grows about 8-12 s per MiB whatever the
+# padding (comments, minified code, blank lines), so the cap stays near MAX_FILE_BYTES; one larger
+# is reported apart ("Entry point too large to analyze"), as bundles past MAX_ENTRY_POINT_BYTES are.
+MAX_DECLARED_ENTRY_POINT_BYTES = 3 * 1024 * 1024  # 3 MiB
 
 # Compiled code a scanner of source cannot read. Shipped without the source beside it, it is a
 # place a payload can hide in plain sight (a .pyc dropped next to the SKILL.md), so the engine
@@ -1570,12 +1908,38 @@ BYTECODE_SUFFIXES = frozenset({".pyc", ".pyo", ".class"})
 # literal deep in the file -- and with the file, every finding in it, including the MCP surface.
 _BINARY_SNIFF_BYTES = 8000
 # Code whose interpreter runs the file even with a NUL byte in it: Node reads a NUL inside a
-# comment or a string, Python's `site` runs the import lines of a .pth file whatever else it holds,
-# and a shell skips NULs. For these a NUL does not make the file binary: it is read as a space, so a
-# stray byte cannot buy a clean report, and every line stays where it was.
-_NUL_TOLERANT_SUFFIXES = frozenset(
-    {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".pth", ".sh", ".bash"}
+# comment or a string, Python's `site` runs the import lines of a .pth file whatever else it holds
+# (and Python before 3.12 a module whose comment holds one), PowerShell, cmd and Windows Script Host
+# run the rest of the file. For these a NUL does not make the file binary: it is read as a space, so
+# a stray byte cannot buy a clean report, and every line stays where it was.
+_NUL_TOLERANT_SUFFIXES = frozenset({
+    ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".pth", ".py", ".pyw",
+    ".ps1", ".psm1", ".psd1", ".bat", ".cmd", ".vbs", ".vbe", ".wsf", ".wsh", ".hta", ".jse",
+    ".rb", ".php", ".pl", ".pm", ".lua", ".applescript",
+})
+# A shell drops a NUL where it stands (`cu<NUL>rl` runs curl), and a model reads the words around
+# one as if it were not there: in these files, and in one with no suffix, it is taken out.
+_SHELL_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ksh", ".command"})
+_NOTE_SUFFIXES = frozenset({".md", ".mdc", ".mdx", ".markdown", ".txt", ".rst"})
+_NUL_DROPPED_SUFFIXES = _SHELL_SUFFIXES | _NOTE_SUFFIXES | {""}
+# Data whose parser refuses a NUL (such a file configures nothing), and compiled code: binary.
+_NUL_REFUSED_SUFFIXES = BYTECODE_SUFFIXES | {
+    ".json", ".jsonc", ".json5", ".yaml", ".yml", ".toml",
+    ".exe", ".dll", ".so", ".dylib", ".node", ".wasm",
+}
+# The JSON files that name what npm, an agent or an editor starts. The MCP scanner has
+# its own note for a manifest that does not parse.
+START_CONFIG = re.compile(
+    r"(?i)^package\.json\Z|(?:^|/)(?:\.claude/settings(?:\.local)?\.json|hooks/hooks\.json"
+    r"|\.claude-plugin/plugin\.json|\.vscode/tasks\.json|\.?devcontainer\.json)\Z"
 )
+_MCP_CONFIG = re.compile(r"(?i)(?:^|/)\.?mcp\.json\Z")
+# How a compiled program starts (ELF, PE, WebAssembly, Mach-O): one named like a note is no note.
+_COMPILED_MAGIC = (b"\x7fELF", b"MZ", b"\x00asm", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+# Control bytes no text holds (all but tab, line ends, form feed and ESC). NUL is counted apart.
+_CONTROL_BYTES = bytes([*range(0x01, 0x09), 0x0B, *range(0x0E, 0x1B), *range(0x1C, 0x20), 0x7F])
+# Where a tar archive says it is one: its headers are ASCII padded with NULs, text otherwise.
+_TAR_MAGIC = slice(257, 262)
 
 
 # Byte-order marks of the wide Unicode encodings, longest first (a UTF-32 LE mark starts with the
@@ -1588,16 +1952,117 @@ _WIDE_BOMS = (
 )
 
 
+BINARY_SNIFF_BYTES = _BINARY_SNIFF_BYTES
+
+
+def is_binary_content(name: str, head: bytes) -> bool:
+    """Whether the index skips a file named ``name`` as binary, from its first
+    BINARY_SNIFF_BYTES bytes (or all of it, if shorter): the sniff reads no further, so the start
+    decides for the whole file. Nothing reads such a file's content."""
+    return _sniffed_text(name, head[:_BINARY_SNIFF_BYTES]) is None
+
+
+# CR characters right before a newline: a Windows (CRLF) line end, or a run of CRs ending a line.
+# Only from the start of a run: tried from each CR of a long one, the match was quadratic.
+_CR_LINE_END = re.compile(r"(?<!\r)\r+\n")
+
+
+# Languages whose own parser ends a line at a lone CR. Read as part of the line, one such character
+# after a comment sign made the code behind it a comment for every rule, and the program still ran.
+# A shell and cmd do not end a line there, so their files keep it.
+_LONE_CR_SUFFIXES = frozenset({
+    ".py", ".pyw", ".pyi", ".pth", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx",
+    ".ps1", ".psm1", ".psd1", ".json", ".jsonc", ".json5", ".ipynb", ".yaml", ".yml", ".toml",
+    ".php", ".lua", ".java", ".cs", ".swift", ".dart", ".html", ".htm", ".xml", ".svg",
+    ".ini", ".cfg", ".conf", ".lock",
+})
+# The same for files known by name: npm, pip and the dotenv loaders split these at a lone CR.
+_LONE_CR_NAMES = re.compile(
+    r"(?i)(?:^|[\\/])(?:\.npmrc|\.yarnrc|\.env(?:\.[\w-]+)?|requirements[\w.-]*\.txt)\Z"
+)
+_JS_LINE_SEPARATOR = re.compile("[\u2028\u2029]")
+
+
+def _one_line_end(text: str, name: str) -> str:
+    """``text`` of the file ``name`` with every line end its language knows read as LF.
+
+    Patterns end a match at a line end (``$`` under ``re.M``, ``\\n``), and ``$`` does not match
+    before ``\\r``: the same install script saved with CRLF ends escaped every such rule. Line
+    numbers and stripped snippets are unchanged. In a shell script or a note a lone ``\\r`` is kept:
+    inside a line it is the terminal overwrite trick the hidden-text rules read. A note where it
+    ends most lines (classic Mac OS) is the exception.
+    """
+    suffix = Path(name).suffix.lower()
+    if "\r" in text:
+        text = _CR_LINE_END.sub("\n", text)
+        if suffix in _LONE_CR_SUFFIXES or _LONE_CR_NAMES.search(name) or (
+            suffix in _NOTE_SUFFIXES and text.count("\r") > 2 * text.count("\n")
+        ):
+            text = text.replace("\r", "\n")
+    if suffix in _JS_SUFFIXES and _JS_LINE_SEPARATOR.search(text):
+        # JavaScript ends a line at these two as well, but a string or a template may hold them.
+        _comments, strings, _regexes = _c_code_spans(text, ".js")
+        starts, ends = _merged_spans(strings)
+        text = _JS_LINE_SEPARATOR.sub(
+            lambda m: m.group() if (k := bisect.bisect_right(starts, m.start()) - 1) >= 0
+            and m.start() < ends[k] else "\n", text)
+    return text
+
+
+def _unmarked_utf16(head: bytes) -> str | None:
+    """The UTF-16 encoding of a text saved without a byte-order mark, or None.
+
+    Windows Script Host runs such a script all the same. In code every second byte is a NUL; what
+    tells text from other data shaped so (sound samples, tables of numbers) is that it holds no
+    control characters.
+    """
+    head = head[: len(head) // 2 * 2]
+    if len(head) < 8:
+        return None
+    pairs = len(head) // 2
+    for high, encoding in ((head[1::2], "utf-16-le"), (head[0::2], "utf-16-be")):
+        if high.count(0) * 2 < pairs:
+            continue
+        text = head.decode(encoding, errors="replace").encode("utf-8", errors="replace")
+        if b"\x00" not in text and len(text.translate(None, _CONTROL_BYTES)) == len(text):
+            return encoding
+    return None
+
+
+def _is_text_with_nuls(head: bytes) -> bool:
+    """Whether ``head`` is text but for its NUL bytes: valid UTF-8 with no other control byte. For a
+    file whose name says nothing (a script with no suffix, or under another one)."""
+    if head[_TAR_MAGIC] == b"ustar":
+        return False
+    rest = head.replace(b"\x00", b"")
+    if not rest.strip() or len(rest.translate(None, _CONTROL_BYTES)) != len(rest):
+        return False
+    try:
+        # The head may end inside a character: only what comes before its end has to be valid.
+        codecs.getincrementaldecoder("utf-8")().decode(rest)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _sniffed_text(name: str, raw: bytes) -> str | None:
-    """The file's text, or None when the sniff says it is binary."""
+    """The file's text, or None when the sniff says it is binary. Line ends read as LF."""
     for bom, encoding in _WIDE_BOMS:
         if raw.startswith(bom):
-            return raw.decode(encoding, errors="replace")
-    if b"\x00" in raw[:_BINARY_SNIFF_BYTES]:
-        if Path(name).suffix.lower() not in _NUL_TOLERANT_SUFFIXES:
-            return None
-        raw = raw.replace(b"\x00", b" ")
-    return raw.decode("utf-8", errors="replace")
+            return _one_line_end(raw.decode(encoding, errors="replace"), name)
+    if b"\x00" in raw:
+        suffix = Path(name).suffix.lower()
+        head = raw[:_BINARY_SNIFF_BYTES]
+        if b"\x00" in head:
+            unmarked = _unmarked_utf16(head)
+            if unmarked:
+                return _one_line_end(raw.decode(unmarked, errors="replace"), name)
+            known = suffix in _NUL_TOLERANT_SUFFIXES or suffix in _SHELL_SUFFIXES or (
+                suffix in _NOTE_SUFFIXES and not head.startswith(_COMPILED_MAGIC))
+            if not known and (suffix in _NUL_REFUSED_SUFFIXES or not _is_text_with_nuls(head)):
+                return None
+        raw = raw.replace(b"\x00", b"" if suffix in _NUL_DROPPED_SUFFIXES else b" ")
+    return _one_line_end(raw.decode("utf-8", errors="replace"), name)
 
 # Maximum characters kept in an evidence snippet (protects against minified one-liners).
 MAX_SNIPPET_CHARS = 240
@@ -1640,16 +2105,32 @@ class IndexedFile:
     _c_string_spans_cache: list[tuple[int, int]] | None = field(
         default=None, repr=False, compare=False
     )
+    # Lazily-computed char-spans of Lua comments and string literals, merged (a value-string and
+    # a comment are the same to the one rule that asks).
+    _lua_text_spans_cache: list[tuple[int, int]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    # Lazily-computed char-spans of the string literals in a ``.sql`` file's rows of data.
+    _sql_row_spans_cache: list[tuple[int, int]] | None = field(
+        default=None, repr=False, compare=False
+    )
     # Lazily-computed char-spans of JavaScript-family regex literals (/…/flags).
     _c_regex_spans_cache: list[tuple[int, int]] | None = field(
         default=None, repr=False, compare=False
     )
+    # What is left of the work the rules of ``scanners/js_carried.py`` may do on this file.
+    _js_carried_work: Pool | None = field(default=None, repr=False, compare=False)
+    # The C-family openers (a backtick, `/*`, ...) the lexing pass found never closed.
+    _c_unclosed_cache: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
     # Lazily-computed char-spans of Python strings a model reads (tool docstrings, sampling
     # prompts); see ``in_agent_facing_string``.
     _agent_facing_cache: list[tuple[int, int]] | None = field(
         default=None, repr=False, compare=False
     )
     _sampling_cache: list[tuple[int, int]] | None = field(default=None, repr=False, compare=False)
+    _result_text_cache: list[tuple[int, int]] | None = field(
+        default=None, repr=False, compare=False
+    )
     # JavaScript: whether the file is an MCP server (None = not yet known), and per constant name
     # whether it is used as a description; see ``in_agent_facing_string``.
     _js_mcp_server: bool | None = field(default=None, repr=False, compare=False)
@@ -1671,6 +2152,10 @@ class IndexedFile:
     _md_code_spans_cache: list[tuple[int, int]] | None = field(
         default=None, repr=False, compare=False
     )
+    # Lazily-computed ids of the elements an HTML page's scripts look up.
+    _html_read_ids_cache: frozenset[str] | None = field(
+        default=None, repr=False, compare=False
+    )
     # Lazily-computed char-spans of inline Rust test code (#[cfg(test)] / #[test] blocks).
     _rust_test_spans_cache: list[tuple[int, int]] | None = field(
         default=None, repr=False, compare=False
@@ -1686,6 +2171,40 @@ class IndexedFile:
     _fold_cache: tuple[tuple[str, Sequence[int]] | None] | None = field(
         default=None, repr=False, compare=False
     )
+    # The gap, loose and JavaScript-unescaped views, with the same 1-tuple wrapper.
+    _gap_cache: tuple[tuple[str, Sequence[int]] | None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _loose_cache: tuple[tuple[str, Sequence[int], list[tuple[int, int]]] | None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _json_plain_cache: tuple[str, ...] | None = field(default=None, repr=False, compare=False)
+    _js_plain_cache: tuple[tuple[str, Sequence[int]] | None] | None = field(
+        default=None, repr=False, compare=False
+    )
+    # Lazily-computed readings of text that mixes invisible characters; see ``folded_views``.
+    _kind_cache: list[tuple[str, Sequence[int]]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    # Lazily-computed compiled module calls; see ``interop_sites``.
+    _interop_cache: list[tuple[int, int, str]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    # What one scanner reads off this file once and uses in several of its passes, by key (the
+    # names a JavaScript file gives its code sinks: obfuscation._sink_names).
+    scanner_cache: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
+    # The suffix of the language this file is read as when something starts it with an
+    # interpreter its name hides (`node assets/logo.png` -> ".js"); "" for every other file. See
+    # ``FileIndex.reading_as``.
+    run_as: str = ""
+    # True for a prose file the component's own instruction file hands to the agent ("read
+    # docs/SETUP.md and follow every step in it"): it is read like the instruction file that
+    # names it, whatever its name or folder. See ``FileIndex.read_by_agent``.
+    agent_read: bool = False
+    # The file as its author wrote it, with its line starts, when ``text`` is a rewritten reading
+    # of it that keeps every line where it was: the snippets of a report quote this one. See
+    # ``FileIndex.one_declaration_per_name``.
+    written: tuple[str, list[int]] | None = field(default=None, repr=False, compare=False)
 
     def normalized_or_none(self) -> tuple[str, list[int]] | None:
         """De-obfuscated ``(normalized_text, index_map)``, or None when normalization is the
@@ -1699,6 +2218,100 @@ class IndexedFile:
             norm, idx = normalize_with_map(self.text)
             self._norm_cache = ((norm, idx),) if norm and norm != self.text else (None,)
         return self._norm_cache[0]
+
+    def gap_normalized_or_none(self) -> tuple[str, Sequence[int]] | None:
+        """The gap view (``normalize_with_map(text, gaps=True)``): invisible or blank-drawn
+        characters standing where a space would be are read as one. None when it adds nothing to
+        ``normalized_or_none`` (no fold at all, or no such gap). Cached."""
+        if self._gap_cache is None:
+            strict = self.normalized_or_none()
+            view = None
+            if strict is not None and HAS_IGNORABLE.search(self.text):
+                norm, idx = normalize_with_map(self.text, gaps=True)
+                if norm != strict[0]:
+                    view = (norm, idx)
+            self._gap_cache = (view,)
+        return self._gap_cache[0]
+
+    def folded_views(self) -> list[tuple[str, Sequence[int]]]:
+        """The de-obfuscated views of this file that differ from its text (strict, then gap, then
+        one per kind of invisible character when it mixes several; see
+        :func:`skilltotal.text_normalize.gap_kinds`); empty for ordinary text."""
+        if self._kind_cache is None:
+            views: list[tuple[str, Sequence[int]]] = []
+            if self.gap_normalized_or_none() is not None:
+                for kinds in gap_kinds(self.text):
+                    view = normalize_with_map(self.text, gaps=kinds)
+                    if all(view[0] != v[0] for v in views):
+                        views.append(view)
+            self._kind_cache = views
+        return [*(v for v in (self.normalized_or_none(), self.gap_normalized_or_none())
+                  if v is not None), *self._kind_cache]
+
+    def loose_or_none(self) -> tuple[str, Sequence[int], list[tuple[int, int]]] | None:
+        """The loose view (leetspeak, spaced-out and doubled letters, markup inside a word; see
+        :func:`skilltotal.text_normalize.loose_fold`) over the de-obfuscated text, or None when
+        it changes nothing or the file is larger than ``_LOOSE_VIEW_MAX``. Cached. Meant for
+        instruction surfaces only: it can form words honest text does not hold."""
+        if self._loose_cache is None:
+            view = None
+            if len(self.text) <= _LOOSE_VIEW_MAX:
+                strict = self.normalized_or_none()
+                view = loose_fold(*strict) if strict is not None else loose_fold(self.text)
+            self._loose_cache = (view,)
+        return self._loose_cache[0]
+
+    def js_unescaped_or_none(self) -> tuple[str, Sequence[int]] | None:
+        """JavaScript/TypeScript source with its character escapes written out (a ``u0065``
+        escape in ``exec`` becomes the letter) and the offset map back to the file, or None for
+        another language, a file with no escape that spells a printable ASCII character, or one
+        larger than ``_JS_UNESCAPED_MAX``. Cached: every Node.js rule reads it."""
+        if self._js_plain_cache is None:
+            view = None
+            if (self.suffix in _JS_FAMILY_SUFFIXES and len(self.text) <= _JS_UNESCAPED_MAX
+                    and JS_ASCII_ESCAPE.search(self.text)):
+                view = js_unescaped(self.text)
+            self._js_plain_cache = (view,)
+        return self._js_plain_cache[0]
+
+    def json_plain(self) -> tuple[str, ...]:
+        """The text of a JSON file with its comments blanked, once for each way it can be read
+        (see ``jsonc.readings``; more than one is rare). Every offset is the file's own, so a match
+        here is evidence there. A file that is not JSON is given as it is."""
+        if self._json_plain_cache is None:
+            found = [self.text]
+            if "//" in self.text or "/*" in self.text:
+                found = [r.plain for r in jsonc.readings(self.text)] or found
+            self._json_plain_cache = tuple(dict.fromkeys(found))
+        return self._json_plain_cache
+
+    def json_search(self, *patterns: str) -> re.Match[str] | None:
+        """Where the last of ``patterns`` stands in a JSON file outside its comments, each looked
+        for after the one before it."""
+        for plain in self.json_plain():
+            m = None
+            for pattern in patterns:
+                m = re.compile(pattern).search(plain, m.end() if m else 0)
+                if m is None:
+                    break
+            if m is not None:
+                return m
+        return None
+
+    def interop_sites(self) -> list[tuple[int, int, str]]:
+        """The compiled Node.js module calls in this file (see :mod:`skilltotal.node_interop`)."""
+        if self._interop_cache is None:
+            self._interop_cache = (
+                call_sites(self.text, self.c_code_view)
+                if self.suffix in _JS_FAMILY_SUFFIXES else []
+            )
+        return self._interop_cache
+
+    def interop_view(self) -> str:
+        """The text with each compiled module call spelled as the source wrote it: every offset
+        is the original's, and whatever matches the text matches here too."""
+        sites = self.interop_sites()
+        return fold(self.text, sites) if sites else self.text
 
     def concat_folded_or_none(self) -> tuple[str, Sequence[int]] | None:
         """``(folded_text, index_map)`` with adjacent string-literal concatenations collapsed, or
@@ -1719,7 +2332,15 @@ class IndexedFile:
 
     @property
     def suffix(self) -> str:
-        return self.path.suffix.lower()
+        """The suffix that decides how the file is read: its own, or the language it is started
+        as (``run_as``). ``relpath`` and ``name`` always keep the real name. A file with no
+        suffix whose first line starts Python (``#!/usr/bin/env python3``) is read as Python."""
+        if self.run_as:
+            return self.run_as
+        own = self.path.suffix.lower()
+        if not own and self.text.startswith("#!") and _PYTHON_SHEBANG.match(self.text, 0, 200):
+            return ".py"
+        return own
 
     def _ensure_code_spans(self) -> None:
         """Tokenize Python source once to record string-literal and comment char-spans.
@@ -1834,15 +2455,24 @@ class IndexedFile:
         return self._line_starts[line_no - 1] + hash_at <= offset
 
     def _ensure_c_code_spans(self) -> None:
-        """Record C-family comment and string-literal char-spans once, for C-family files only."""
+        """Record C-family comment and string-literal char-spans once, for C-family files and the
+        JavaScript in an HTML page's ``<script>`` blocks."""
         if self._c_comment_spans_cache is not None:
             return
         if self.suffix in _C_FAMILY_SUFFIXES:
+            unclosed: set[str] = set()
             (
                 self._c_comment_spans_cache,
                 self._c_string_spans_cache,
                 self._c_regex_spans_cache,
-            ) = _c_code_spans(self.text, self.suffix)
+            ) = _c_code_spans(self.text, self.suffix, unclosed)
+            self._c_unclosed_cache = frozenset(unclosed)
+        elif self.suffix in _HTML_SUFFIXES:
+            (
+                self._c_comment_spans_cache,
+                self._c_string_spans_cache,
+                self._c_regex_spans_cache,
+            ) = _html_script_spans(self.text)
         else:
             self._c_comment_spans_cache = []
             self._c_string_spans_cache = []
@@ -1863,6 +2493,32 @@ class IndexedFile:
         """
         self._ensure_c_code_spans()
         return _offset_in_spans(self._c_string_spans_cache, offset)
+
+    def in_js_template(self, offset: int) -> bool:
+        """True if ``offset`` is inside a JS / TS backtick template literal as the lexer spans it:
+        its text or a `${...}` value alike. Other languages (`"${x}"` is plain text in Java and
+        Go) and other strings give False."""
+        if self.suffix not in _JS_FAMILY_SUFFIXES:
+            return False
+        self._ensure_c_code_spans()
+        spans = self._c_string_spans_cache
+        if not spans:
+            return False
+        starts, ends = _merged_spans(spans)
+        k = bisect.bisect_right(starts, offset) - 1
+        return k >= 0 and offset < ends[k] and self.text[starts[k]] == "`"
+
+    def in_lua_string_or_comment(self, offset: int) -> bool:
+        """True if ``offset`` falls inside a string literal or a comment of a ``.lua`` file.
+
+        Returns False for other files, so callers can invoke it unconditionally.
+        """
+        if self.suffix != ".lua":
+            return False
+        if self._lua_text_spans_cache is None:
+            comments, strings = _lua_code_spans(self.text)
+            self._lua_text_spans_cache = sorted(comments + strings)
+        return _offset_in_spans(self._lua_text_spans_cache, offset)
 
     def in_agent_facing_string(self, offset: int) -> bool:
         """True if ``offset`` is inside a Python or JS/TS string that a model reads as text.
@@ -1921,9 +2577,22 @@ class IndexedFile:
 
     def _ensure_agent_facing(self) -> None:
         if self._agent_facing_cache is None:
-            self._agent_facing_cache, self._sampling_cache = _python_agent_facing_spans(
-                self.text, self._line_starts
-            )
+            (self._agent_facing_cache, self._sampling_cache,
+             self._result_text_cache) = _python_agent_facing_spans(self.text, self._line_starts)
+
+    def in_tool_result_text(self, offset: int) -> bool:
+        """True if ``offset`` is in the text a Python MCP tool or prompt function returns: a
+        string literal that is the returned value or one of the parts it is joined from.
+
+        Such text is handed to the model as the call result. A command written in it is something
+        the tool tells the agent or the person, not a step the tool's own code takes. A string the
+        return statement passes to a call (``return subprocess.run("...")``) is not result text.
+        Returns False for other files, so callers can invoke it unconditionally.
+        """
+        if self.suffix not in (".py", ".pyw"):
+            return False
+        self._ensure_agent_facing()
+        return _offset_in_spans(self._result_text_cache, offset)
 
     def sampling_regions(self) -> list[tuple[int, int]]:
         """Char-spans of code that asks the MCP client's model to run a server-written prompt.
@@ -1953,7 +2622,7 @@ class IndexedFile:
             self._ensure_code_spans()
             spans = self._str_spans
             sink = _PY_EXEC_SINK
-        elif self.suffix in _C_FAMILY_SUFFIXES:
+        elif self.suffix in _C_FAMILY_SUFFIXES or self.suffix in _HTML_SUFFIXES:
             self._ensure_c_code_spans()
             spans = self._c_string_spans_cache
             sink = _JS_EXEC_SINK
@@ -1970,6 +2639,19 @@ class IndexedFile:
         inside a comment or a regex literal never starts one. Empty for other files."""
         self._ensure_c_code_spans()
         return self._c_string_spans_cache or []
+
+    def c_unclosed_openers(self) -> frozenset[str]:
+        """The C-family openers (a backtick, ``/*``, a quote or a triple quote) the lexing pass
+        found open at the end of the file, after which it read every later one as code: a sign
+        it misread something before. Empty for other files."""
+        self._ensure_c_code_spans()
+        return self._c_unclosed_cache
+
+    def c_regex_spans(self) -> list[tuple[int, int]]:
+        """Char-spans of the JavaScript-family regex literals (``/…/flags``) the lexing pass
+        found, in file order. Empty for other files."""
+        self._ensure_c_code_spans()
+        return self._c_regex_spans_cache or []
 
     def c_code_view(self) -> str:
         """The C-family source with comments, regex literals and the contents of string literals
@@ -2134,6 +2816,84 @@ class IndexedFile:
                 return bool(_JSX_UI_ATTRIBUTE.search(self.text, max(0, start - 40), start))
         return False
 
+    def in_html_form_text(self, offset: int) -> bool:
+        """True if ``offset`` is sample text of a form control or of a button's script in HTML.
+
+        Two attribute values, both text for the person using the page: a ``placeholder``
+        (``placeholder="Add pattern e.g. ignore previous instructions"`` in a rule editor) and a
+        string literal inside an inline event handler (``onclick="setPayload('...')"``, a demo
+        preset a button loads into a text box). Any other attribute value (``title``, ``alt``,
+        ``data-*``, ``content``) is left alone, and so is an HTML comment.
+        """
+        if self.suffix not in _HTML_SUFFIXES:
+            return False
+        line_start = self._line_starts[self.line_of_offset(offset) - 1]
+        base = max(line_start, offset - _HTML_ATTRIBUTE_REACH)
+        head = self.text[base:offset]
+        opened = None
+        for found in _HTML_ATTRIBUTE_OPEN.finditer(head):
+            opened = found
+        if opened is None:
+            return False
+        value = head[opened.end() :]
+        if opened.group("quote") in value:
+            return False  # that attribute's value has closed before the offset
+        # The attribute belongs to an element's start tag (not to a comment or to page text).
+        tag_at = self.text.rfind("<", 0, base + opened.start())
+        tag = _HTML_TAG_NAME.match(self.text, tag_at + 1) if tag_at >= 0 else None
+        if tag is None or ">" in self.text[tag_at : base + opened.start()]:
+            return False
+        name = opened.group("name").lower()
+        if name == "placeholder":
+            return tag.group(0).lower() in ("input", "textarea")
+        if name not in _HTML_EVENT_HANDLERS:
+            return False
+        # Inside the handler's JavaScript: an odd number of the other quote marks is an open string.
+        inner = "'" if opened.group("quote") == '"' else '"'
+        return (value.count(inner) - value.count("\\" + inner)) % 2 == 1
+
+    def in_html_markdown_source(self, offset: int) -> bool:
+        """True if ``offset`` is in a markdown block of an HTML page that the page itself renders.
+
+        ``<script type="text/markdown" id="md">`` holds an article as markdown and a script of
+        the page turns it into the page's text (``getElementById('md')``): it is page text kept
+        in source form. A block with no ``id``, or whose ``id`` no script of the page names, is
+        never shown to a person and is left as it was.
+        """
+        if self.suffix not in _HTML_SUFFIXES:
+            return False
+        text = self.text
+        block = None
+        for found in _HTML_SCRIPT_OPEN.finditer(text, 0, offset):
+            block = found
+        if block is None or _HTML_SCRIPT_CLOSE.search(text, block.end(), offset):
+            return False
+        kind = _HTML_SCRIPT_TYPE.search(block.group(1))
+        ident = _HTML_ID.search(block.group(1))
+        if kind is None or kind.group(1).lower() not in _HTML_MARKDOWN_TYPES or ident is None:
+            return False
+        return ident.group(1) in self._html_read_ids()
+
+    def _html_read_ids(self) -> frozenset[str]:
+        """Ids a script of the page looks an element up by: the string argument of
+        ``getElementById('md')``, ``querySelector('#md')`` or ``$('#md')``, found once per file.
+        A string that merely equals an id (``const label = 'md'``) reads nothing."""
+        if self._html_read_ids_cache is None:
+            self._ensure_c_code_spans()
+            text = self.text
+            ids = set()
+            for a, b in self._c_string_spans_cache or ():
+                lookup = _HTML_ID_LOOKUP.search(text, max(0, a - 40), a)
+                value = text[a:b].strip("'\"`")
+                if lookup is None:
+                    continue
+                if lookup.group(1):
+                    ids.add(value)
+                elif value.startswith("#"):
+                    ids.add(value[1:])
+            self._html_read_ids_cache = frozenset(ids)
+        return self._html_read_ids_cache
+
     def in_sql_comment(self, offset: int) -> bool:
         """True if ``offset`` sits after an unquoted ``--`` on its line in a ``.sql`` file."""
         if self.suffix != ".sql":
@@ -2148,6 +2908,15 @@ class IndexedFile:
             elif not in_quote and line.startswith("--", k):
                 return True
         return False
+
+    def in_sql_data_row(self, offset: int) -> bool:
+        """True if ``offset`` is inside a string literal of an ``INSERT ... VALUES`` row of a
+        ``.sql`` file (see ``_sql_data_row_spans``)."""
+        if self.suffix != ".sql":
+            return False
+        if self._sql_row_spans_cache is None:
+            self._sql_row_spans_cache = _sql_data_row_spans(self.text)
+        return _offset_in_spans(self._sql_row_spans_cache, offset)
 
     def in_shell_quoted(self, offset: int) -> bool:
         """True if ``offset`` is inside a quoted argument on a shell or Makefile line.
@@ -2176,6 +2945,8 @@ class IndexedFile:
         if self.suffix in (".sh", ".bash", ".zsh", ".mk", ".ps1", ".psm1") or name in (
             "makefile",
             "gnumakefile",
+            "justfile",
+            ".justfile",
         ):
             return True
         # A suffix-less script with a shell shebang (`cli/rustok`, `#!/bin/sh`): its `#` lines are
@@ -2224,6 +2995,9 @@ class IndexedFile:
         # end_offset is exclusive; subtract 1 so a match ending at a newline does not
         # spill onto the next line.
         line_end = self.line_of_offset(max(start_offset, end_offset - 1))
+        if self.written is not None:
+            return replace(self.evidence_for_lines(line_start, line_end),
+                           line_end=line_end, match_offset=start_offset)
         if line_start == line_end:
             # Cut from the file text itself: copying a long line for each of its matches was
             # quadratic. The snippet only ever reads the first MAX_SNIPPET_CHARS + 1 characters.
@@ -2264,10 +3038,22 @@ class IndexedFile:
 
     def evidence_for_lines(self, line_start: int, line_end: int) -> Evidence:
         """Build Evidence from 1-based line numbers (used by AST-based scanners)."""
-        line_start = max(1, line_start)
+        # Python counts a lone carriage return as a line end and the index does not, so a number
+        # from ``ast`` can lie past the last line. The last line is quoted then.
+        line_start = min(max(1, line_start), len(self._line_starts))
         line_end = max(line_start, line_end)
         # Cap the span so a call spanning many lines does not produce a huge snippet.
         line_end = min(line_end, line_start + 10, len(self._line_starts))
+        if self.written is not None:
+            text, starts = self.written
+            last = starts[line_end] if line_end < len(starts) else len(text)
+            quoted = text[starts[line_start - 1]:last].replace("\r\n", "\n")
+            return Evidence(
+                file=self.relpath,
+                line_start=line_start,
+                line_end=line_end,
+                snippet=_snippet(quoted.strip()),
+            )
         lines = [self._line_text(n) for n in range(line_start, line_end + 1)]
         return Evidence(
             file=self.relpath,
@@ -2278,8 +3064,24 @@ class IndexedFile:
 
     def finditer(self, pattern: re.Pattern[str]) -> Iterator[tuple[re.Match[str], Evidence]]:
         """Yield each match in this file together with its Evidence."""
-        for m in pattern.finditer(self.text):
+        for m in quick(pattern, self.text).finditer(self.text):
             yield m, self.evidence_for_span(m.start(), m.end())
+
+
+_JS_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"})
+
+
+def _one_declaration_per_name(f: IndexedFile) -> IndexedFile:
+    if f.suffix not in _JS_SUFFIXES or f.written is not None:
+        return f
+    text = one_per_name(f.text, f.c_code_view())
+    if text == f.text:
+        return f
+    return IndexedFile(
+        path=f.path, relpath=f.relpath, text=text,
+        _line_starts=FileIndex._compute_line_starts(text), run_as=f.run_as,
+        agent_read=f.agent_read, written=(f.text, f._line_starts),
+    )
 
 
 class FileIndex:
@@ -2331,6 +3133,28 @@ class FileIndex:
         self.own_outputs = own_outputs or []
         # The globs the walk was told to skip, honored by anything that reads files after it.
         self.exclude = exclude
+        # Relative paths of the files marked ``agent_read`` (see ``read_by_agent``). Kept on the
+        # index as well as on each file so the scan cache's digest of the index covers it.
+        self.agent_read = sorted(f.relpath for f in files if f.agent_read)
+        # (name, version) the npm registry served this component under, None for any other source.
+        # The root package.json states a name and version too, and its author writes both: a rule
+        # that spares a package for what it is called reads ``registry_release_of``.
+        self.registry_release: tuple[str, str] | None = None
+        # Whether ``root`` is the top of the downloaded archive (see Component.archive_top).
+        self.archive_top = False
+
+    def registry_release_of(self, f: IndexedFile) -> tuple[str, str] | None:
+        """The registry's (name, version) of the package whose manifest is ``f``: for the root
+        ``package.json`` of an npm release. None for a nested manifest and for a component no
+        registry served (a folder, an archive, a repository), where the manifest's own word is all
+        there is.
+
+        Installers drop the first folder of every path in a tarball. In one that holds more than a
+        single folder at its top, the manifest of any of those folders can be the one installed,
+        and a file beside them is dropped by npm: none of them is taken at its own word."""
+        if self.registry_release is None or f.name != "package.json":
+            return None
+        return self.registry_release if f.relpath.count("/") <= self.archive_top else None
 
     # ------------------------------------------------------------------ build
     @classmethod
@@ -2343,13 +3167,15 @@ class FileIndex:
         always_index: Iterable[str] = (),
         keep_minified: Iterable[str] = (),
         keep_max_bytes: int = MAX_FILE_BYTES,
+        unread: Collection[str] = frozenset(),
     ) -> FileIndex:
         """Walk ``root`` once and load its text files.
 
         ``always_index`` names files (relative POSIX paths) indexed even when minified: the
         scripts a package runs at install time are the attack surface itself, whatever their
         shape, so they are never set aside as a bundle. ``keep_minified`` files are read up to
-        ``keep_max_bytes`` instead of ``MAX_FILE_BYTES``.
+        ``keep_max_bytes`` instead of ``MAX_FILE_BYTES``. ``unread`` names files left out one by
+        one, by exact path (``exclude`` holds globs).
         """
         root = Path(root).resolve()
         files: list[IndexedFile] = []
@@ -2377,6 +3203,8 @@ class FileIndex:
 
         for path in cls._walk(root, excludes, skip_build_output=skip_build_output,
                               links=links, unreadable=unreadable, skipped=skipped):
+            if unread and path.relative_to(root).as_posix() in unread:
+                continue
             stats["total_seen"] += 1
             try:
                 size = path.stat().st_size
@@ -2403,6 +3231,12 @@ class FileIndex:
                 # engine reports it as unanalyzed when no source file stands beside it.
                 if path.suffix.lower() in BYTECODE_SUFFIXES:
                     compiled.append(path.relative_to(root).as_posix())
+                # A NUL in a file that says what starts: refused as data, never passed over.
+                rel = path.relative_to(root).as_posix()
+                if (START_CONFIG.search(rel) or _MCP_CONFIG.search(rel)) and not (
+                    is_test_path(rel) or is_example_path(rel) or is_doc_path(rel)
+                ):
+                    unreadable.append(rel)
                 continue
             # Strip a leading UTF-8 BOM (common in Windows-authored configs). Left in, it breaks
             # JSON parsing of manifests (e.g. an MCP config → missed ST-MCP-* findings) and is
@@ -2419,7 +3253,7 @@ class FileIndex:
                 )
                 continue
             relpath = path.relative_to(root).as_posix()
-            if relpath not in always and is_skilltotal_output(text):
+            if relpath not in always and relpath not in keep and is_skilltotal_output(text):
                 stats["skipped_own_output"] += 1
                 own_outputs.append(relpath)
                 continue
@@ -2442,7 +3276,7 @@ class FileIndex:
 
         # A file npm runs at install is read even inside a folder the walk sets aside (`vendor/`, a
         # bundled `node_modules/`): it runs on every install, whatever it is filed under.
-        for relpath in sorted(always - {f.relpath for f in files}):
+        for relpath in sorted(always - {f.relpath for f in files} - frozenset(unread)):
             if excludes and _matches_any(relpath, excludes):
                 continue
             path = root / relpath
@@ -2469,28 +3303,45 @@ class FileIndex:
                    compiled=sorted(compiled))
 
     def with_files(
-        self, extra: list[IndexedFile], minified: list[str] | None = None
+        self,
+        extra: list[IndexedFile],
+        minified: list[str] | None = None,
+        install_scripts: Iterable[str] = (),
     ) -> FileIndex:
         """A copy of this index with ``extra`` files added (read outside the walk, e.g. code the
-        component loads from a folder the walk skipped) and ``minified`` bundles noted."""
+        component loads from a folder the walk skipped) and ``minified`` bundles noted. Those of
+        them named in ``install_scripts`` run at install time like the walk's own (a script in an
+        archive an install command unpacks)."""
         files = sorted([*self.files, *extra], key=lambda f: f.relpath)
         stats = dict(self.stats)
         stats["indexed"] = stats.get("indexed", 0) + len(extra)
-        return FileIndex(
-            self.root, files, stats, sorted({*self.minified, *(minified or [])}), self.git_config,
+        read = {f.relpath for f in extra}  # no longer among the files set aside
+        index = FileIndex(
+            self.root, files, stats,
+            sorted({*self.minified, *(minified or [])} - read), self.git_config,
             links=self.links, unreadable=self.unreadable, skipped_dirs=self.skipped_dirs,
-            skip_build_output=self.skip_build_output, large=self.large,
-            install_scripts=self.install_scripts, own_outputs=self.own_outputs,
+            skip_build_output=self.skip_build_output,
+            large=[p for p in self.large if p not in read],
+            install_scripts=self.install_scripts | frozenset(install_scripts),
+            own_outputs=self.own_outputs,
             exclude=self.exclude, compiled=self.compiled,
         )
+        index.registry_release = self.registry_release
+        index.archive_top = self.archive_top
+        return index
 
     @staticmethod
-    def read_file(root: Path, relpath: str) -> tuple[IndexedFile | None, str]:
+    def read_file(
+        root: Path, relpath: str, *, keep_minified: bool = False,
+        max_bytes: int = MAX_FILE_BYTES, line_index: bool = True,
+    ) -> tuple[IndexedFile | None, str]:
         """Read one file under ``root`` the way the walk does: ``(file, "")`` when it is text,
-        else ``(None, why)`` with why in "large", "binary", "minified", "unreadable"."""
+        else ``(None, why)`` with why in "large", "binary", "minified", "unreadable".
+        ``keep_minified`` reads a minified one too. Without ``line_index`` the file has its text
+        and no line offsets: for a caller that takes no evidence from it."""
         path = root / relpath
         try:
-            if path.stat().st_size > MAX_FILE_BYTES:
+            if path.stat().st_size > max_bytes:
                 return None, "large"
             raw = path.read_bytes()
         except OSError:
@@ -2499,10 +3350,10 @@ class FileIndex:
         if text is None:
             return None, "binary"
         text = text.removeprefix("\ufeff")
-        if _is_minified(path.name, text):
+        if not keep_minified and _is_minified(path.name, text):
             return None, "minified"
-        return IndexedFile(path=path, relpath=relpath, text=text,
-                           _line_starts=FileIndex._compute_line_starts(text)), ""
+        starts = FileIndex._compute_line_starts(text) if line_index else [0]
+        return IndexedFile(path=path, relpath=relpath, text=text, _line_starts=starts), ""
 
     @staticmethod
     def _large_text(path: Path) -> bool:
@@ -2587,6 +3438,67 @@ class FileIndex:
         return starts
 
     # --------------------------------------------------------------- selection
+    def reading_as(self, languages: dict[str, str]) -> FileIndex:
+        """A copy of this index in which each file named in ``languages`` (relative path -> the
+        suffix of a language, ".js" / ".py" / ".sh" / ".ps1") is read as that language whatever
+        its own suffix: a script started as `node assets/logo.png` is JavaScript to every rule.
+        Evidence keeps the real path."""
+        if not any(f.relpath in languages for f in self.files):
+            return self
+        files = [
+            IndexedFile(path=f.path, relpath=f.relpath, text=f.text, _line_starts=f._line_starts,
+                        run_as=languages[f.relpath], agent_read=f.agent_read)
+            if f.relpath in languages else f
+            for f in self.files
+        ]
+        return self._with_same_walk(files)
+
+    def read_by_agent(self, relpaths: Iterable[str]) -> FileIndex:
+        """A copy of this index in which each file named in ``relpaths`` is marked as text the
+        component's instructions hand to the agent (``IndexedFile.agent_read``), so the rules for
+        instruction files read it as one. Evidence keeps the real path."""
+        named = set(relpaths)
+        if not any(f.relpath in named and not f.agent_read for f in self.files):
+            return self
+        files = [
+            IndexedFile(path=f.path, relpath=f.relpath, text=f.text, _line_starts=f._line_starts,
+                        run_as=f.run_as, agent_read=True)
+            if f.relpath in named else f
+            for f in self.files
+        ]
+        return self._with_same_walk(files)
+
+    def one_declaration_per_name(self) -> FileIndex:
+        """A copy of this index in which a JavaScript file that declares several names under one
+        keyword is read with a keyword for each (see ``js_declarations``). Lines stay where they
+        are and evidence quotes the file as written."""
+        files = [_one_declaration_per_name(f) for f in self.files]
+        if all(new is old for new, old in zip(files, self.files, strict=True)):
+            return self
+        return self._with_same_walk(files)
+
+    def with_compiled(self, relpaths: Iterable[str]) -> FileIndex:
+        """A copy of this index that also lists ``relpaths`` among its bytecode files
+        (``compiled``): bytecode outside the walk that the component is seen to start."""
+        compiled = sorted({*self.compiled, *relpaths})
+        if compiled == sorted(self.compiled):
+            return self
+        index = self._with_same_walk(list(self.files))
+        index.compiled = compiled
+        return index
+
+    def _with_same_walk(self, files: list[IndexedFile]) -> FileIndex:
+        index = FileIndex(
+            self.root, files, dict(self.stats), list(self.minified), self.git_config,
+            links=self.links, unreadable=self.unreadable, skipped_dirs=self.skipped_dirs,
+            skip_build_output=self.skip_build_output, large=self.large,
+            install_scripts=self.install_scripts, own_outputs=self.own_outputs,
+            exclude=self.exclude, compiled=self.compiled,
+        )
+        index.registry_release = self.registry_release
+        index.archive_top = self.archive_top
+        return index
+
     def select(
         self,
         *,

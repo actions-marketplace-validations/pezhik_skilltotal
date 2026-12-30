@@ -6,6 +6,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # A hijacked release is usually found and pulled within days: wait a week before proposing it.
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "ci"
     # One PR for all action bumps: github/codeql-action's init, analyze and upload-sarif must
@@ -13,11 +16,14 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
-  # The hash-pinned tools the release build installs (.github/requirements/build.txt).
+  # The hash-pinned tools the release build, the CI jobs and the release smoke job install
+  # (.github/requirements/build.txt, ci.txt, journeys.txt, uv.txt).
   - package-ecosystem: "pip"
     directory: "/.github/requirements"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "build"
     groups:

@@ -52,9 +52,42 @@ def _module_name(relpath: str) -> str:
     return relpath.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
 
 
-def _is_danger_call(node: ast.Call) -> bool:
+def _platform_modules(tree: ast.AST) -> frozenset[str]:
+    """Names that the file binds only by ``import platform`` (``as`` another name included).
+
+    ``platform.system()`` returns the OS name; ``system`` is in ``_DANGER_ATTRS`` for
+    ``os.system``. The receiver is resolved, not trusted by its spelling: a name that is also
+    bound any other way (``import os as platform``, ``from os import path as platform``, an
+    assignment, a parameter) or whose ``system`` attribute the file sets is not the module."""
+    imported: set[str] = set()
+    other: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".", 1)[0]
+                (imported if alias.name == "platform" else other).add(bound)
+        elif isinstance(node, ast.ImportFrom):
+            other.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            other.add(node.id)
+        elif isinstance(node, ast.arg):
+            other.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other.add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            other.add(node.name)
+        elif (isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load)
+              and isinstance(node.value, ast.Name)):
+            other.add(node.value.id)  # `platform.system = ...` replaces the function
+    return frozenset(imported - other)
+
+
+def _is_danger_call(node: ast.Call, platform_names: frozenset[str] = frozenset()) -> bool:
     func = node.func
     if isinstance(func, ast.Attribute):
+        if (func.attr == "system" and not node.args and not node.keywords
+                and isinstance(func.value, ast.Name) and func.value.id in platform_names):
+            return False  # platform.system(): the OS name
         return func.attr in _DANGER_ATTRS
     if isinstance(func, ast.Name):
         if func.id not in _DANGER_NAMES:
@@ -90,40 +123,72 @@ def _is_sys_modules(node: ast.AST) -> bool:
 _SYS_MODULES_WRITERS = frozenset({"update", "setdefault", "__setitem__"})
 
 
-def _is_sys_modules_write(sub: ast.AST) -> bool:
+def _names_another_module(key: ast.AST | None, own: str) -> bool:
+    """A literal ``sys.modules`` key that names some other module than this file's own."""
+    return (isinstance(key, ast.Constant) and isinstance(key.value, str)
+            and key.value.split(".", 1)[0] != own)
+
+
+def _is_sys_modules_write(sub: ast.AST, own: str) -> bool:
     if isinstance(sub, ast.Subscript) and _is_sys_modules(sub.value):
-        return isinstance(sub.ctx, (ast.Store, ast.Del))
+        return (isinstance(sub.ctx, (ast.Store, ast.Del))
+                and not _names_another_module(sub.slice, own))
     if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
-        return sub.func.attr in _SYS_MODULES_WRITERS and _is_sys_modules(sub.func.value)
+        if sub.func.attr not in _SYS_MODULES_WRITERS or not _is_sys_modules(sub.func.value):
+            return False
+        if sub.func.attr == "update":
+            return True
+        return not _names_another_module(sub.args[0] if sub.args else None, own)
     return False
 
 
-def _rebinds_sys_modules(node: ast.AST) -> bool:
+def _rebinds_sys_modules(node: ast.AST, own: str) -> bool:
     """A statement that writes an entry of ``sys.modules`` -- the re-export tell of a shadow.
 
     Only a write counts (``sys.modules[name] = ...``, ``del``, ``.update``/``.setdefault``).
     Reading the module's own entry (``setattr(sys.modules[__name__], ...)``, as
     google-cloud-pubsub's ``types.py`` does to publish generated message classes) replaces
-    nothing and is ordinary package code.
+    nothing and is ordinary package code. Neither does a write whose literal key names another
+    module (``sys.modules.setdefault("sniffio", None)`` in an ``http.py`` that stubs an optional
+    dependency, registry census 2026-11-28): the re-export replaces the shadowed name itself,
+    so only this file's own name, ``__name__`` or a computed key counts.
     """
-    return any(_is_sys_modules_write(sub) for sub in ast.walk(node))
+    return any(_is_sys_modules_write(sub, own) for sub in ast.walk(node))
 
 
-def _toplevel_danger(tree: ast.Module) -> ast.AST | None:
+def _is_main_guard(stmt: ast.AST) -> bool:
+    """``if __name__ == "__main__":`` -- its body runs for the script, never on import."""
+    if not isinstance(stmt, ast.If) or not isinstance(stmt.test, ast.Compare):
+        return False
+    test = stmt.test
+    if len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq) or len(test.comparators) != 1:
+        return False
+    sides = (test.left, test.comparators[0])
+    return (any(isinstance(n, ast.Name) and n.id == "__name__" for n in sides)
+            and any(isinstance(n, ast.Constant) and n.value == "__main__" for n in sides))
+
+
+def _toplevel_danger(tree: ast.Module, own: str = "") -> ast.AST | None:
     """The first top-level statement that runs a dangerous call (or rebinds ``sys.modules``).
 
     Descends through control-flow statements (``if``/``for``/``with``/``try``) but never into a
-    function or class body, so only code that runs at import time counts.
+    function or class body, so only code that runs at import time counts. The body of a top-level
+    ``if __name__ == "__main__":`` is left out for the same reason (its ``else`` is not): the
+    shadow is loaded by an import, and that body does not run then.
     """
     stack: list[ast.AST] = list(tree.body)
+    platform_names = _platform_modules(tree)
     while stack:
         stmt = stack.pop(0)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
+        if _is_main_guard(stmt):
+            stack[:0] = stmt.orelse
+            continue
         for sub in ast.walk(stmt):
-            if isinstance(sub, ast.Call) and _is_danger_call(sub):
+            if isinstance(sub, ast.Call) and _is_danger_call(sub, platform_names):
                 return stmt
-        if _rebinds_sys_modules(stmt):
+        if _rebinds_sys_modules(stmt, own):
             return stmt
     return None
 
@@ -165,7 +230,7 @@ class StdlibShadowScanner(Scanner):
                 tree = ast.parse(f.text)
             except (SyntaxError, ValueError):
                 continue
-            stmt = _toplevel_danger(tree)
+            stmt = _toplevel_danger(tree, name)
             if stmt is not None:
                 evidence.append(_node_evidence(f, stmt))
                 if len(evidence) >= MAX_EVIDENCE_SCANNED:

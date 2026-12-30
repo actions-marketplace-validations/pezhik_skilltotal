@@ -8,12 +8,26 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 
+from skilltotal import not_analyzed
+from skilltotal.config_hides import is_notable
 from skilltotal.diff import DiffReport
 from skilltotal.file_index import neutralize_hidden
 from skilltotal.guard import GuardDecision
-from skilltotal.models import Report, ThreatClass, finding_counts
+from skilltotal.models import (
+    Evidence,
+    Finding,
+    Report,
+    RiskLevel,
+    Severity,
+    ThreatClass,
+    finding_counts,
+)
+from skilltotal.release_age import ACCEPTED, ReleaseAge
+from skilltotal.rules import get_rules
 from skilltotal.scanners.base import RuleSpec
+from skilltotal.scoring import CONVERGENCE_FINDING_ID
 
 _INDENT = "  "
 # Control characters other than tab and newline. Paths and snippets come from the scanned
@@ -27,6 +41,14 @@ _BIDI_CONTROLS = re.compile(f"[{chr(0x202A)}-{chr(0x202E)}{chr(0x2066)}-{chr(0x2
 _WORKFLOW_COMMAND_START = re.compile(r"(?m)^([ \t]*)::")
 # The text report shows a few locations per finding; --json carries every one.
 _TEXT_EVIDENCE_SHOWN = 3
+# A rule's description can run to 1700 characters of what it covers. The text report shows its
+# first sentences, up to this many characters (the first one whole, however long); --json
+# carries all of it.
+_TEXT_DESCRIPTION_SHOWN = 400
+_SENTENCE_END = re.compile(
+    r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)(?<!cf\.)(?<!\.\.\.)\s+(?=[A-Z])")
+# Lines of the matched text shown at the top of the report; the finding itself shows them all.
+_TOP_SNIPPET_LINES = 2
 _CLASS_ORDER = {"malicious_indicator": 0, "risky_construct": 1, "exposure": 2, "capability": 3}
 _CLASS_LABEL = {
     "malicious_indicator": " - malicious indicator",
@@ -58,11 +80,92 @@ def render_json(report: Report) -> str:
     return json.dumps(report.to_dict(), indent=2, ensure_ascii=False)
 
 
-def render_text(report: Report, *, markers_apply: bool = True) -> str:
+@lru_cache(maxsize=1)
+def _rule_descriptions() -> dict[str, str]:
+    return {rule.id: rule.description for rule in get_rules()}
+
+
+def _description(finding: Finding) -> str:
+    """The finding's description with the rule's own text shortened. What the scan added to it (a
+    package name, the tool categories, a count) is about this component, so all of it is printed;
+    a description that does not start with the rule's text was written for this scan as a whole."""
+    general = _rule_descriptions().get(finding.id)
+    if not general or not finding.description.startswith(general):
+        return finding.description
+    shown = _short_description(general)
+    found = finding.description[len(general):]
+    if shown == general:
+        return finding.description
+    return f"{shown}{found} (full description in --json)"
+
+
+def _short_description(text: str) -> str:
+    """``text``, or its first sentences when it is long."""
+    if len(text) <= _TEXT_DESCRIPTION_SHOWN:
+        return text
+    sentences = _SENTENCE_END.split(text)
+    shown = sentences[0]
+    for sentence in sentences[1:]:
+        if len(shown) + 1 + len(sentence) > _TEXT_DESCRIPTION_SHOWN:
+            break
+        shown += f" {sentence}"
+    return shown
+
+
+def _place(evidence: Evidence) -> str:
+    """``file:line``, or ``file:first-last``."""
+    end = "" if evidence.line_end == evidence.line_start else f"-{evidence.line_end}"
+    return f"{one_line(evidence.file)}:{evidence.line_start}{end}"
+
+
+def _first_step_lines(report: Report) -> list[str]:
+    """What to do and the exact place, for the finding that matters most: nobody should have to
+    look for them below the capabilities."""
+    risks = [f for f in report.findings if f.threat_class is not ThreatClass.CAPABILITY]
+    if not risks:
+        return []
+    first = min(risks, key=lambda f: (_CLASS_ORDER.get(f.threat_class.value, 4),
+                                      -f.severity.rank))
+    evidence = first.evidence[0]
+    lines = [f"What to do: {first.recommendation}",
+             f"Found at  : {_place(evidence)}  {first.title} ({first.id})"]
+    lines.extend(f"{_INDENT * 6}{line}"
+                 for line in evidence.snippet.splitlines()[:_TOP_SNIPPET_LINES])
+    if len(risks) > 1:
+        lines.append(f"{_INDENT * 6}and {len(risks) - 1} more risk finding(s) below")
+    return lines
+
+
+def _accept_hint(report: Report, markers_apply: bool) -> str:
+    """How to accept a false positive, naming the inline marker only where it does something: in
+    a local folder, and never for a malicious indicator (its author could hide it that way).
+    Empty when malice is all there is: a baseline or a policy would only hide it."""
+    # The convergence finding only says that there are several malicious indicators.
+    classes = {f.threat_class for f in report.findings if f.id != CONVERGENCE_FINDING_ID}
+    malicious = ThreatClass.MALICIOUS_INDICATOR in classes
+    if malicious and not classes - {ThreatClass.MALICIOUS_INDICATOR, ThreatClass.CAPABILITY}:
+        return ""
+    if markers_apply:
+        return ("To accept a false positive: put `# skilltotal:ignore[RULE-ID]` on its "
+                "line, or record the current findings with --write-baseline FILE."
+                + (" The marker has no effect on a malicious indicator." if malicious else ""))
+    hint = ("To accept a false positive: record the current findings with "
+            "--write-baseline FILE and scan with --baseline FILE, or set the rule "
+            "to \"warn\" or \"ignore\" under [policy] in .skilltotal.toml")
+    # A marker in a fetched package or repository is never honored: it is the author's.
+    return hint + " (skilltotal:ignore markers apply only to a local folder)."
+
+
+def render_text(report: Report, *, markers_apply: bool = True, gate_hint: str = "") -> str:
     """The full text report. ``markers_apply`` says whether inline ``skilltotal:ignore`` markers
     are honored for this source (only a local folder): the hint on how to accept a false positive
-    must not point a person at a marker that would do nothing."""
+    must not point a person at a marker that would do nothing. ``gate_hint`` is the option that
+    would make this scan fail a CI job, when no gate was set."""
     lines = _header_lines(report)
+    # Right under the verdict and the risk, before the blank line and the summary that end them.
+    lines[-3:-3] = _first_step_lines(report)
+
+    lines.extend(_config_hidden_lines(report.metadata.get("config_hidden")))
 
     # Capabilities
     if report.capabilities:
@@ -82,13 +185,11 @@ def render_text(report: Report, *, markers_apply: bool = True) -> str:
     for f in sorted(report.findings, key=lambda f: _CLASS_ORDER.get(f.threat_class.value, 4)):
         label = _CLASS_LABEL.get(f.threat_class.value, "")
         lines.append(f"{_INDENT}[{f.severity.value.upper()}{label}] {f.id}  {f.title}")
-        lines.append(f"{_INDENT*2}{f.description}")
+        lines.append(f"{_INDENT*2}{_description(f)}")
         lines.append(f"{_INDENT*2}Recommendation: {f.recommendation}")
         lines.append(f"{_INDENT*2}Evidence:")
         for e in f.evidence[:_TEXT_EVIDENCE_SHOWN]:
-            lines_span = (f"{e.line_start}" if e.line_end == e.line_start
-                          else f"{e.line_start}-{e.line_end}")
-            lines.append(f"{_INDENT*3}- {one_line(e.file)}:{lines_span}")
+            lines.append(f"{_INDENT*3}- {_place(e)}")
             for snippet_line in e.snippet.splitlines() or [e.snippet]:
                 lines.append(f"{_INDENT*4}{snippet_line}")
         hidden = len(f.evidence) - _TEXT_EVIDENCE_SHOWN
@@ -101,17 +202,13 @@ def render_text(report: Report, *, markers_apply: bool = True) -> str:
     if suppressed > 0:
         lines.append(f"{suppressed} finding occurrence(s) suppressed by an inline "
                      "skilltotal:ignore marker.")
-    if report.findings:
-        if markers_apply:
-            lines.append("To accept a false positive: put `# skilltotal:ignore[RULE-ID]` on its "
-                         "line, or record the current findings with --write-baseline FILE.")
-        else:
-            # A marker in a fetched package or repository is never honored: it is the author's.
-            lines.append("To accept a false positive: record the current findings with "
-                         "--write-baseline FILE and scan with --baseline FILE, or set the rule "
-                         "to \"warn\" or \"ignore\" under [policy] in .skilltotal.toml "
-                         "(skilltotal:ignore markers apply only to a local folder).")
-    if suppressed > 0 or report.findings:
+    accept_hint = _accept_hint(report, markers_apply) if report.findings else ""
+    if accept_hint:
+        lines.append(accept_hint)
+    if gate_hint:
+        lines.append(f"To fail a script or CI job on this result: add {gate_hint} "
+                     "(exit code 2). Without a gate, scan exits 0 whatever it finds.")
+    if suppressed > 0 or accept_hint or gate_hint:
         lines.append("")
 
     # Needs review
@@ -124,6 +221,42 @@ def render_text(report: Report, *, markers_apply: bool = True) -> str:
         lines.append("")
 
     return _terminal_safe("\n".join(lines).rstrip() + "\n")
+
+
+def _config_hidden_lines(hidden: dict | None) -> list[str]:
+    """Findings a config found in the current folder keeps out of the report. Capabilities are
+    counted, not listed: they are no risk, so they must not make an ordinary config look like one.
+    """
+    if not hidden:
+        return []
+    config = one_line(str(hidden["config"]))
+    capabilities = hidden["capabilities"]
+    listed = [r for r in hidden["rules"] if r["threat_class"] != ThreatClass.CAPABILITY.value]
+    if not listed and hidden["complete"]:
+        return [f"Hidden by {config}: {capabilities} capability finding(s), not scored "
+                "(--no-config shows them).", ""]
+    lines = [f"Hidden by {config} ({hidden['findings']}), not counted in the score or the gates:"]
+    for r in listed:
+        label = _CLASS_LABEL.get(r["threat_class"], "")
+        by = f"  (by {', '.join(r['hidden_by'])})" if r["hidden_by"] else ""
+        lines.append(f"{_INDENT}[{r['severity'].upper()}{label}] {r['id']}  {r['title']}{by}")
+        places = [f"{one_line(e['file'])}:{e['line_start']}"
+                  for e in r["evidence"][:_TEXT_EVIDENCE_SHOWN]]
+        more = r["occurrences"] - len(places)
+        lines.append(f"{_INDENT*2}{', '.join(places)}" + (f" and {more} more" if more > 0 else ""))
+    if hidden["findings"] > len(listed):
+        lines.append(f"{_INDENT}... and {hidden['findings'] - len(listed)} more rule(s)")
+    if capabilities:
+        lines.append(f"{_INDENT}and {capabilities} capability finding(s), not scored")
+    if hidden["unchecked_files"]:
+        lines.append(f"{_INDENT}{hidden['unchecked_files']} of {hidden['excluded_files']} excluded "
+                     "file(s) were not checked: past the limit for excluded files, or the check "
+                     "failed")
+    elif not hidden["complete"]:
+        lines.append(f"{_INDENT}The check for what it hides failed, so this list may be incomplete")
+    lines.append(f"{_INDENT}If this is not your own repository, scan it with --no-config.")
+    lines.append("")
+    return lines
 
 
 def render_summary_text(report: Report, output: str) -> str:
@@ -143,6 +276,15 @@ def _header_lines(report: Report) -> list[str]:
     version = f" {c.version}" if c.version else ""
     lines.append(f"Component : {one_line(c.name)}{one_line(version)} ({c.type})")
     lines.append(f"Source    : {one_line(c.source)}")
+    if c.artifact_sha256:
+        lines.append(f"SHA-256   : {c.artifact_sha256}")
+    # Which scanner said so: a pasted report is read weeks later, and the same component gives
+    # other findings under another ruleset. The JSON report has always carried both.
+    engine = report.metadata.get("skilltotal_version")
+    if engine:
+        ruleset = report.metadata.get("ruleset_version")
+        lines.append(f"Scanner   : SkillTotal {engine}"
+                     + (f", ruleset {ruleset}" if ruleset is not None else ""))
     config = report.metadata.get("config_applied")
     if config:
         # A config committed to the scanned repository can relax the gate: never silently.
@@ -169,6 +311,7 @@ def _header_lines(report: Report) -> list[str]:
             + (f" ({'; '.join(reasons)})" if verdict.get("has_malicious_indicators") and reasons
                else "")
         )
+        lines.extend(f"{_INDENT}- {one_line(why)}" for why in not_analyzed.lines(verdict))
     hidden = report.metadata.get("baseline_suppressed_count")
     if hidden is not None:
         # Next to the verdict: a clean verdict after a baseline is clean of what it did not hide.
@@ -179,7 +322,18 @@ def _header_lines(report: Report) -> list[str]:
         # below read "low", and nothing else on the page would say why.
         note = f", among them malicious indicator(s) {', '.join(silenced)}" if silenced else ""
         lines.append(f"Baseline  : {hidden} finding occurrence(s) suppressed by {by}{note}")
-    lines.append(f"Risk      : {report.risk_level.value.upper()}  (score {report.risk_score}/100)")
+    config_hidden = report.metadata.get("config_hidden")
+    partial = (f", without what {one_line(str(config_hidden['config']))} hides"
+               if config_hidden and is_notable(config_hidden) else "")
+    lines.append(f"Risk      : {report.risk_level.value.upper()}  "
+                 f"(score {report.risk_score}/100{partial})")
+    severe = [f for f in report.findings if f.threat_class is not ThreatClass.CAPABILITY
+              and f.severity.rank >= Severity.HIGH.rank]
+    if severe and report.risk_level is RiskLevel.LOW:
+        # The level is a band of the total score, and one high finding stays in the lowest one.
+        lines.append(f"Note      : {len(severe)} finding(s) of HIGH severity or above under a LOW "
+                     "level. The level comes from the total score, not from the most severe "
+                     "finding: read it before you install.")
     lines.append("")
     lines.append(report.summary)
     lines.append("")
@@ -255,6 +409,21 @@ def render_diff_text(diff: DiffReport) -> str:
                          f"{one_line(str(note.get('reason', '')))}")
         lines.append("")
 
+    if diff.mcp_tools_changed:
+        # What a tool tells the model changed. Shown whether or not the new text matches a rule.
+        lines.append(f"MCP tool definitions changed ({len(diff.mcp_tools_changed)}):")
+        marks = {"added": "+", "removed": "-", "changed": "~"}
+        for tool in diff.mcp_tools_changed:
+            what = str(tool.get("change", ""))
+            if what == "changed":
+                what = " and ".join(str(p) for p in tool.get("changed") or []) + " changed"
+            lines.append(
+                f"{_INDENT}{marks.get(str(tool.get('change')), '~')} "
+                f"{one_line(str(tool.get('name', '')))} ({one_line(what)}) "
+                f"in {one_line(str(tool.get('file', '')))}"
+            )
+        lines.append("")
+
     return _terminal_safe("\n".join(lines).rstrip() + "\n")
 
 
@@ -290,7 +459,7 @@ def _diff_side(side: dict) -> str:
 
 
 def render_guard_json(source: str, report: dict, decision: GuardDecision,
-                      accepted: dict | None = None) -> str:
+                      accepted: dict | None = None, age: ReleaseAge | None = None) -> str:
     return json.dumps(
         {
             "source": source,
@@ -300,10 +469,16 @@ def render_guard_json(source: str, report: dict, decision: GuardDecision,
             "verdict": report.get("verdict", {}),
             "capabilities": sorted(report.get("capabilities", {})),
             **({"accepted": accepted} if accepted else {}),
+            **({"release_age": age.to_dict()} if age else {}),
         },
         indent=2,
         ensure_ascii=False,
     )
+
+
+def release_age_text(age: ReleaseAge) -> str:
+    """The age of a release as a line of a report, with why it was let through when it was."""
+    return age.describe() + (f"; ACCEPTED: {age.accepted}" if age.status == ACCEPTED else "")
 
 
 def accepted_text(accepted: dict) -> str:
@@ -315,7 +490,7 @@ def accepted_text(accepted: dict) -> str:
 
 
 def render_guard_text(source: str, report: dict, decision: GuardDecision,
-                      accepted: dict | None = None) -> str:
+                      accepted: dict | None = None, age: ReleaseAge | None = None) -> str:
     # The name, version and type come from the package's own manifest: a newline in one would
     # print a line of its choosing ("Decision  : ALLOW") above the real decision. Every field is
     # kept on its own line; only the decision line says ALLOW or BLOCK.
@@ -334,11 +509,14 @@ def render_guard_text(source: str, report: dict, decision: GuardDecision,
     ]
     if verdict.get("headline"):
         lines.append(f"Verdict   : {one_line(str(verdict['headline']))}")
+        lines.extend(f"{_INDENT}- {one_line(why)}" for why in not_analyzed.lines(verdict))
     caps = sorted(report.get("capabilities", {}))
     if caps:
         lines.append(f"Capabilities: {', '.join(one_line(str(cap)) for cap in caps)}")
     if accepted:
         lines.append(f"Accepted  : {one_line(accepted_text(accepted))}")
+    if age:
+        lines.append(f"Age       : {one_line(release_age_text(age))}")
     lines.append("")
     lines.append(f"Decision  : {'ALLOW' if decision.allow else 'BLOCK'}")
     for reason in decision.reasons:

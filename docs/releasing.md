@@ -8,7 +8,7 @@ contract.
 
 | Change | Bump | Also |
 |--------|------|------|
-| New detection rule / scanner; better detection | **MINOR** | `RULESET_VERSION` += 1, `RULES_CHANGELOG.md` |
+| New detection rule / scanner; better detection | **MINOR** | `RULESET_VERSION` += 1, `RULESET_DATE` = the release day, `RULES_CHANGELOG.md` (the entry starts with `Released YYYY-MM-DD.`) |
 | New optional report field (backward compatible) | **MINOR** | `REPORT_SCHEMA_VERSION` minor (1.9 → 1.10), `docs/report.schema.json` `$id` + "Added in", `docs/report-schema.md`, `CHANGELOG.md` |
 | Bugfix that doesn't change the report shape or public API | **PATCH** | `CHANGELOG.md` |
 | **Breaking** change to `report.schema.json` or the public API (`analyze`, `analyze_directory`, models) | **MAJOR** | `REPORT_SCHEMA_VERSION`, `docs/report.schema.json`, `CHANGELOG.md` |
@@ -37,19 +37,21 @@ needs to migrate code when `REPORT_SCHEMA_VERSION` (major) advances.
 5. `ruff check . && pytest && bandit -r skilltotal` — all green (the release gate runs all
    three; ruff failures have blocked a tag before).
 6. Commit and push. When CI is green on that commit, create a signed annotated tag
-   (`git tag -s -m vX.Y.Z vX.Y.Z`) and push it. `release.yml` builds the release and publishes
+   (`git tag -s -m vX.Y.Z vX.Y.Z`) and push it. Push `main` before the tag or together with it:
+   `release.yml` refuses a tag whose commit is not on `main`. It builds the release and publishes
    it through OIDC from the `pypi` and `npm` environments, which accept only `v*` tags. Before
    it publishes, it waits for a finished `ci.yml` run on the tagged commit with every required
-   job green, and installs the built wheel and sdist into fresh environments on Linux, Windows
-   and macOS (Python 3.10 and 3.14) to run the user journeys against them.
+   job green, and installs the built wheel and sdist into fresh environments on Linux and
+   Windows (Python 3.10 and 3.14) to run the user journeys against them. The journeys on macOS run in
+   that `ci.yml` run.
 
 ## Release cadence and guarantees
 
 - Security fixes ship as a patch or minor release as soon as they pass the release gate. They
   are listed under Security in `CHANGELOG.md`.
 - Detection changes (a new or changed rule, or a change in which files the rules read) ship in a
-  minor release that bumps `RULESET_VERSION`, at most about once a week. Before the tag, each
-  change is checked against a set of benign components for new false positives.
+  minor release that bumps `RULESET_VERSION`, as soon as they pass the release gate. Before the
+  tag, each change is checked against a set of benign components for new false positives.
 - Bug fixes ship in a patch release when ready.
 - A breaking change to the report shape or the public API ships only with a major
   `REPORT_SCHEMA_VERSION` bump and is described in `CHANGELOG.md`.
@@ -60,6 +62,32 @@ needs to migrate code when `REPORT_SCHEMA_VERSION` (major) advances.
   or deleted. A broken release is fixed by the next version. Pin an exact version
   (`skilltotal==X.Y.Z`, `pezhik/skilltotal@vX.Y.Z`) or, for the Action, the release's commit
   SHA.
+
+## What 1.0 keeps stable
+
+From 1.0.0, these change in a backward-incompatible way only in a major release (2.0.0):
+
+- The CLI: command names, flags, and exit codes ([cli.md](cli.md)).
+- The JSON report, within a major `REPORT_SCHEMA_VERSION` ([report.schema.json](report.schema.json)).
+  New optional fields can appear in a minor release, so parse leniently.
+- The SARIF output and the diff, guard and inventory JSON ([report-schema.md](report-schema.md)).
+- The Python API: `analyze`, `analyze_directory`, `Report.to_dict()` and the names in
+  `skilltotal.__all__`.
+- The GitHub Action's inputs and outputs ([ci.md](ci.md)), and the MCP server's tool names and
+  their arguments ([mcp-server.md](mcp-server.md)).
+
+Not covered. These can change in any minor release:
+
+- Detection: which rules exist, what they match, scores and verdicts. A new rule can turn a
+  component that passed into one that fails, so CI should pin an exact version and move to a
+  new one on purpose. Each such release bumps `RULESET_VERSION` and lists the changes in
+  `RULES_CHANGELOG.md`.
+- Human-readable text: rule descriptions, console output, needs-review notes.
+- Modules not exported from `skilltotal`, and the plugin's internal hook scripts.
+
+Anything stable is marked deprecated in `CHANGELOG.md` before it is removed or changed. Where
+possible it also warns when used. It keeps working for at least one minor release and is
+removed only in the next major.
 
 ## Pre-release checklist
 

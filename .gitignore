@@ -8,6 +8,9 @@ dist/
 # Eval-corpus samples are package trees: their build/ and dist/ are part of the sample.
 !tests/eval_corpus/**/build/
 !tests/eval_corpus/**/dist/
+# So is a placeholder .pyc in a sample (a few marker bytes, not bytecode).
+!tests/eval_corpus/**/*.pyc
+!tests/eval_corpus/**/__pycache__/
 *.egg
 
 # Virtual environments
@@ -42,6 +45,8 @@ id_rsa.*
 *.token
 .pypirc
 .npmrc
+# Corpus samples of registry settings (synthetic hosts, no tokens) are fixtures, not credentials.
+!tests/eval_corpus/**/.npmrc
 credentials.json
 secrets.json
 *.secret
@@ -79,6 +84,8 @@ local_e2e.db
 
 # Maintainer-only notes and assistant instructions, kept locally.
 CLAUDE.md
+# ...but test fixtures ship a CLAUDE.md to exercise instruction-file detection.
+!tests/**/CLAUDE.md
 docs/publishing-setup.md
 
 # Local planning notes.

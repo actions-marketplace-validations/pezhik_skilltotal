@@ -9,6 +9,7 @@ bounded. The limit is generous so a busy machine does not make the test flaky.
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from skilltotal.scanners import (
     mcp,
     mcp_elicitation,
     npm_supply,
+    obfuscation,
     secret_exfil,
     secrets,
     sensitive_paths,
@@ -77,14 +79,20 @@ CASES = {
     "clipper._BOUND_STRING": lambda: list(clipper._BOUND_STRING.finditer("const$" * (N // 6))),
     "clipper._PATTERN_BINDING": lambda: list(clipper._PATTERN_BINDING.finditer("name$" * (N // 5))),
     "clipper._REPLACED_INTO": lambda: list(clipper._REPLACED_INTO.finditer("replace$" * (N // 8))),
+    # 2026-11-21 (security review M2): both were exponential, 22 characters took about a second
+    # and every further one doubled it. A component chooses these literals and arguments itself.
+    "mcp._WORD_LIKE": lambda: mcp._WORD_LIKE.fullmatch("a" * N + "+"),
+    "obfuscation._JS_RUN_FILE_PREFIX": lambda: re.match(
+        obfuscation._JS_RUN_FILE_PREFIX + re.escape("x.js") + r"(?![\w$.])", "-a" * (N // 2)
+    ),
 }
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_pattern_is_linear_on_crafted_input(name):
-    started = time.perf_counter()
+    started = time.process_time()
     CASES[name]()
-    elapsed = time.perf_counter() - started
+    elapsed = time.process_time() - started
     assert elapsed < LIMIT, f"{name}: {elapsed:.2f}s on {N:,} characters"
 
 
@@ -92,9 +100,9 @@ def test_a_name_followed_by_many_blank_lines_does_not_stall_the_scan(tmp_path: P
     # The audit's reproduction: a JavaScript environment alias, 40,000 newlines, then a request.
     body = "const e = process.env;\nconst u = e" + "\n" * 40_000 + ";fetch(u);\n"
     (tmp_path / "index.js").write_text(body, encoding="utf-8")
-    started = time.perf_counter()
+    started = time.process_time()
     analyze_directory(tmp_path, Component(name="x", type="local", source=str(tmp_path)))
-    assert time.perf_counter() - started < 20
+    assert time.process_time() - started < 20
 
 
 def test_a_clipper_shaped_file_of_identifier_runs_does_not_stall_the_scan(tmp_path: Path):
@@ -190,9 +198,9 @@ REVIEW_CASES = {
 
 @pytest.mark.parametrize("name", sorted(REVIEW_CASES))
 def test_review_pattern_is_linear_on_crafted_input(name):
-    started = time.perf_counter()
+    started = time.process_time()
     REVIEW_CASES[name]()
-    elapsed = time.perf_counter() - started
+    elapsed = time.process_time() - started
     assert elapsed < LIMIT, f"{name}: {elapsed:.2f}s on {N:,} characters"
 
 
@@ -215,13 +223,16 @@ def test_bounded_review_pattern_grows_linearly(name):
     (scanner_name, rule_id), word = BOUNDED_CASES[name]
     pattern = _rule_pattern(scanner_name, rule_id)
 
-    def took(size: int) -> float:
+    def took(size: int, rounds: int) -> float:
         text = word * (size // len(word))
-        started = time.perf_counter()
-        _all(pattern, text)
-        return time.perf_counter() - started
+        started = time.process_time()
+        for _ in range(rounds):
+            _all(pattern, text)
+        return (time.process_time() - started) / rounds
 
-    small, large = took(5_000), took(40_000)
+    # CPU time ticks in steps of about 16 ms on Windows, where one run of the small input used to
+    # read 0.0000 s: it is run 8 times, which costs as much as the one large run.
+    small, large = took(5_000, 8), took(40_000, 1)
     assert large < max(small, 0.005) * 25, f"{name}: {small:.4f}s -> {large:.4f}s"
 
 
@@ -233,9 +244,9 @@ def test_many_iex_variables_are_looked_up_in_linear_time(tmp_path: Path):
     (tmp_path / "a.ps1").write_text("".join(f"iex $v{i}\n" for i in range(20_000)),
                                     encoding="utf-8")
     index = FileIndex.build(tmp_path)
-    started = time.perf_counter()
+    started = time.process_time()
     assert shell_evasion._ps_cradle_spans(index.files[0]) == []
-    assert time.perf_counter() - started < LIMIT
+    assert time.process_time() - started < LIMIT
 
 
 def test_review_patterns_still_match_what_they_matched():

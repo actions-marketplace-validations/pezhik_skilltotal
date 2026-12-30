@@ -32,9 +32,17 @@ SkillTotal is built to be pointed at code you do not trust. What it does and doe
 - **What it contacts, and when.** A local folder, archive or file is scanned without any network
   request. A git URL is cloned with `git clone --depth 1` (terminal prompts off, Git LFS downloads
   skipped), after GitHub REST API calls that check the size of a github.com repository. An `npm:`
-  or `pypi:` source is fetched over HTTPS from the npm registry or PyPI. `--provenance` fetches
-  registry metadata. `inventory`, `guard --installed` and the Claude Code plugin fetch the packages
-  they check from the same places. There is no telemetry.
+  or `pypi:` source is fetched over HTTPS from the npm registry or PyPI, and a `vscode:` or
+  `openvsx:` source from the Visual Studio Marketplace or Open VSX. `--provenance` fetches registry
+  metadata. `inventory`, `guard --installed`, `watch` and the agent hooks fetch the
+  packages they check from the same places. For an install that names no package (`npm ci`,
+  `uv sync`), or names one in a project that lists others (`npm install x`), the agent hook also sends the names and exact versions of public-registry packages
+  to OSV (`api.osv.dev`, operated by Google) to look up known malicious releases, and nothing else.
+  A package is sent only when the install would fetch it from the public registry, so with a custom
+  registry configured, an entry with no public URL in the lockfile is not sent. `SKILLTOTAL_OSV=0`
+  turns it off. `guard --installed` and `inventory` send OSV the names and exact versions of
+  installed npm and PyPI components only with `--known-malware`. Scanning sends none of your code
+  anywhere. There is no telemetry.
 - **Limits.** Each file over 2 MiB is not read (the verdict says "Partially analyzed"), except a
   VS Code extension's entry points, which are read up to 8 MiB. Archives,
   clones and the total text read are capped by environment variables, and a source over a limit
@@ -43,7 +51,19 @@ SkillTotal is built to be pointed at code you do not trust. What it does and doe
   `SKILLTOTAL_MAX_READABLE_MB` (same as the clone limit) and `SKILLTOTAL_CLONE_TIMEOUT` (300 seconds).
   Registry and download requests time out after 60 seconds, and JSON is parsed with size and depth
   bounds. Regular expressions that ran superlinearly on crafted input are bounded and tested on
-  200,000-character inputs.
+  200,000-character inputs. An archive entry's name is limited to 4,096 characters and 256 levels,
+  and a `.skilltotal.toml` to 256 KB (16 KB on Python 3.10).
+- **Paths somebody else wrote.** A path in a scanned file, a project's MCP config or a
+  `.skilltotal.toml` is judged by its text before the disk is touched: network shares (`//host/x`
+  with any mix of slashes), device paths, device names on Windows and `file://` addresses are never
+  looked up, because on Windows a look connects to the host. Not covered: a drive letter that is
+  mapped to a share, a symbolic link in your own configuration, and what `git` itself opens.
+- **Redirects.** A download follows a redirect only to HTTPS, and never from a public registry to a
+  private, loopback or link-local address. A registry mirror you configure may redirect inside its
+  network. The address is checked when the redirect arrives; it is not pinned for the connection.
+- **What is missing from the scanned copy.** Files whose names are one file on your system
+  (`Setup.sh` and `setup.sh` on Windows and macOS), staged objects the repository lacks, submodules
+  and Git LFS files that were not fetched are named in the report, not analyzed.
 - **Archives and links.** Archive entries are checked before anything is written: symbolic and
   hard links, devices and FIFOs are left out, a path that would land outside the extraction folder
   stops the scan, password-protected archives are refused, and stored permissions are not applied.
@@ -61,6 +81,12 @@ SkillTotal is built to be pointed at code you do not trust. What it does and doe
 - **Its own tools.** `git` is resolved from absolute `PATH` entries only, never from the current
   directory. Run the CLI as the `skilltotal` console script or `python -P -m skilltotal`: plain
   `python -m` imports from the current directory first, so a planted `json.py` would run.
+  A `PYTHONPATH` that holds `.` or an empty element (`PYTHONPATH=$PYTHONPATH:/lib` when it was
+  unset) does the same to every Python program, whatever the flags. The plugin's hooks and
+  MCP server, the npm runner and the GitHub Action start the CLI without it; when you or an MCP client start
+  `skilltotal` directly, keep it out of the environment. Likewise, `NODE_OPTIONS`, a project's
+  `.npmrc` and the programs in its `node_modules/.bin` act on `npx` before the npm runner starts, so
+  start `npx` from a folder you trust, not from inside the project you scan.
 - **Config discovery.** `.skilltotal.toml` is read from the directory the CLI runs in. In CI that
   is usually the repository being scanned, so a pull request can loosen the gate through it, its
   baseline file or inline `skilltotal:ignore` markers. Protect those files with CODEOWNERS and

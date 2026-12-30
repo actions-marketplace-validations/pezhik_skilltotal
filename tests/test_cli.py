@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -31,8 +32,9 @@ def test_scan_json_output(capsys):
     assert code == EXIT_OK
     data = json.loads(out)
     # Sensitive-path access (.js) + network egress -> ST-COMBO-EXFIL (critical risky) + the
-    # sensitive-path finding => high. Plain capabilities (shell/install/fs) no longer score.
-    assert data["risk_level"] == "high"
+    # sensitive-path finding, and the key files are sent whole -> ST-SECRET-EXFIL (malicious)
+    # => critical. Plain capabilities (shell/install/fs) no longer score.
+    assert data["risk_level"] == "critical"
 
 
 def test_scan_output_file(tmp_path: Path, capsys):
@@ -45,13 +47,13 @@ def test_scan_output_file(tmp_path: Path, capsys):
 
 
 def test_fail_on_high_triggers_for_malicious(capsys):
-    code = main(["scan", str(FIXTURES / "malicious_npm_pkg"), "--fail-on-high"])
+    code = main(["scan", str(FIXTURES / "malicious_npm_pkg"), "--fail-on", "high"])
     capsys.readouterr()
     assert code == EXIT_FAIL_ON_HIGH
 
 
 def test_fail_on_high_ok_for_clean(capsys):
-    code = main(["scan", str(FIXTURES / "clean_pkg"), "--fail-on-high"])
+    code = main(["scan", str(FIXTURES / "clean_pkg"), "--fail-on", "high"])
     capsys.readouterr()
     assert code == EXIT_OK
 
@@ -107,7 +109,7 @@ def test_baseline_with_fail_on_high_passes_after_suppression(tmp_path: Path, cap
     baseline = tmp_path / "bl.json"
     main(["scan", target, "--write-baseline", str(baseline)])
     capsys.readouterr()
-    code = main(["scan", target, "--baseline", str(baseline), "--fail-on-high"])
+    code = main(["scan", target, "--baseline", str(baseline), "--fail-on", "high"])
     capsys.readouterr()
     assert code == EXIT_OK
 
@@ -303,7 +305,7 @@ def test_a_joined_argument_gets_a_trailing_backslash_hint(capsys):
 def test_with_output_the_console_gets_a_short_summary(tmp_path: Path, capsys):
     target = tmp_path / "r.json"
     code = main(["scan", str(FIXTURES / "malicious_npm_pkg"), "--json", "--output", str(target),
-                 "--fail-on-high"])
+                 "--fail-on", "high"])
     captured = capsys.readouterr()
     assert code == EXIT_FAIL_ON_HIGH
     assert json.loads(target.read_text(encoding="utf-8"))["findings"]
@@ -312,7 +314,7 @@ def test_with_output_the_console_gets_a_short_summary(tmp_path: Path, capsys):
     assert "risk finding(s)" in out  # the counts
     assert f"Full report: {target}" in out
     assert "Evidence:" not in out and "Recommendation:" not in out  # not the full report
-    assert "gate: --fail-on-high tripped by" in captured.err
+    assert "gate: --fail-on high tripped by" in captured.err
     # Without --output the full text report is printed, as before.
     main(["scan", str(FIXTURES / "malicious_npm_pkg")])
     assert "Evidence:" in capsys.readouterr().out
@@ -387,3 +389,141 @@ def test_a_program_planted_in_the_current_directory_never_runs(tmp_path):
     assert done.returncode == 0, done.stderr
     shown = done.stdout.strip()
     assert shown.startswith("git version") or shown == "not found", shown
+
+
+def test_the_report_says_which_gate_would_fail_a_job(tmp_path: Path, capsys):
+    # Exit 0 on a malicious component is by design; a person has to read it here, not in the docs.
+    bad = str(FIXTURES / "malicious_npm_pkg")
+    assert main(["scan", bad]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "To fail a script or CI job on this result: add --fail-on high (exit code 2)" in out
+    assert main(["scan", bad, "--fail-on", "high"]) == EXIT_FAIL_ON_HIGH  # the advice is true
+
+    # A gate that is set, or refused, needs no advice; a clean component trips none.
+    for gate in (["--fail-on", "high"], ["--fail-on-high"], ["--fail-on-score", "99"],
+                 ["--fail-on", "none"], ["--write-baseline", str(tmp_path / "b.json")]):
+        capsys.readouterr()
+        main(["scan", bad, *gate])
+        assert "To fail a script" not in capsys.readouterr().out, gate
+    main(["scan", str(FIXTURES / "clean_pkg")])
+    assert "To fail a script" not in capsys.readouterr().out
+
+
+def test_the_named_gate_is_one_that_trips(tmp_path: Path, capsys):
+    # Only a medium finding: `--fail-on high` would pass, so it must not be the advice.
+    (tmp_path / "load.py").write_text(
+        "import pickle\nobj = pickle.loads(b)\n", encoding="utf-8")
+    main(["scan", str(tmp_path)])
+    out = capsys.readouterr().out
+    level = re.search(r"add --fail-on (\w+) ", out)[1]
+    assert main(["scan", str(tmp_path), "--fail-on", level]) == EXIT_FAIL_ON_HIGH
+
+
+def test_no_arguments_shows_where_to_start(capsys, monkeypatch):
+    with pytest.raises(SystemExit) as stopped:
+        main([])
+    assert stopped.value.code == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "skilltotal scan npm:express" in captured.err and "--help" in captured.err
+    assert "error:" not in captured.err and len(captured.err.splitlines()) < 10
+    monkeypatch.setattr("sys.argv", ["skilltotal"])  # as the console script calls it
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == EXIT_ERROR
+    assert capsys.readouterr().err == captured.err
+
+
+@pytest.mark.parametrize("command", [
+    ["scan", "https://user:hidden@git.example.com/o/r"], ["guard", "npm:express"],
+    ["diff", "npm:express@1", "npm:express@2"]])
+@pytest.mark.parametrize(("message", "host"), [
+    ("failed to fetch https://registry.npmjs.org/express: <urlopen error [WinError 10061] No "
+     "connection could be made because the target machine actively refused it>",
+     "registry.npmjs.org"),
+    ("git clone failed for https://user:hidden@git.example.com/o/r: fatal: unable to access "
+     "'https://git.example.com/o/r/': Could not resolve host: git.example.com",
+     "git.example.com"),
+])
+def test_offline_is_said_in_plain_words(command, message, host, capsys, monkeypatch):
+    from skilltotal.collector import CollectionError
+
+    def refuse(*args, **kwargs):
+        raise CollectionError(message)
+
+    monkeypatch.setattr("skilltotal.collector.collect", refuse)
+    monkeypatch.setattr("skilltotal.engine.collect", refuse, raising=False)
+    assert main(command) == EXIT_ERROR
+    err = capsys.readouterr().err
+    source = command[1].replace("user:hidden@", "")
+    assert f"error: could not reach {host}, so {source}" in err and "was not scanned" in err
+    assert "WinError" not in err and "fatal:" not in err and "hidden" not in err
+
+
+@pytest.mark.parametrize("command", [
+    ["scan", "https://user:hidden@git.example.com/o/r"], ["guard", "npm:express"],
+    ["diff", "npm:express@1", "npm:express@2"]])
+@pytest.mark.parametrize(("message", "host"), [
+    ("failed to fetch https://registry.npmjs.org/express: <urlopen error timed out>",
+     "registry.npmjs.org"),
+    ("failed to fetch https://pypi.org/pypi/x/json: The read operation timed out", "pypi.org"),
+    ("failed to fetch https://open-vsx.org/api/a/b: timed out", "open-vsx.org"),
+    ("failed to fetch https://user:hidden@npm.example.com/x: <urlopen error [Errno 60] Operation "
+     "timed out>", "npm.example.com"),
+])
+def test_no_answer_in_time_is_said_in_plain_words(command, message, host, capsys, monkeypatch):
+    # A firewall that drops packets gives no refusal: the connection only runs out of time.
+    from skilltotal.collector import CollectionError
+
+    def drop(*args, **kwargs):
+        raise CollectionError(message)
+
+    monkeypatch.setattr("skilltotal.collector.collect", drop)
+    monkeypatch.setattr("skilltotal.engine.collect", drop, raising=False)
+    assert main(command) == EXIT_ERROR
+    err = capsys.readouterr().err
+    source = command[1].replace("user:hidden@", "")
+    assert f"error: {host} did not answer in time, so {source}" in err
+    assert "was not scanned. Try again" in err and "without a network" in err
+    assert not any(raw in err for raw in ("urlopen", "Errno", "timed out", "hidden"))
+
+
+@pytest.mark.parametrize("command", [["inventory", "--json"], ["guard", "--installed", "--json"]])
+@pytest.mark.parametrize(("reason", "said"), [
+    ("<urlopen error timed out>", "registry.npmjs.org did not answer in time, so npm:x was not"),
+    ("<urlopen error [Errno 111] Connection refused>", "could not reach registry.npmjs.org, so "),
+])
+def test_an_installed_component_that_cannot_be_fetched_says_why_in_plain_words(
+        command, reason, said, capsys, monkeypatch):
+    from skilltotal.collector import CollectionError
+    from skilltotal.inventory import DiscoveredComponent
+
+    def drop(*args, **kwargs):
+        raise CollectionError(f"failed to fetch https://registry.npmjs.org/x/latest: {reason}")
+
+    monkeypatch.setattr("skilltotal.engine.collect", drop)
+    monkeypatch.setattr("skilltotal.inventory.discover", lambda **_: [DiscoveredComponent(
+        host="claude-code", name="x", kind="mcp_server", source="npm:x", scannable=True)])
+    main(command)
+    out = capsys.readouterr().out
+    assert said in out and "urlopen" not in out
+
+
+@pytest.mark.parametrize("message", [
+    "npm package 'express' has no version '9'",
+    "failed to fetch https://registry.npmjs.org/express: HTTP Error 404: Not Found",
+    "failed to fetch https://registry.npmjs.org/express: HTTP Error 503: Service Unavailable",
+    # An answer whose reason speaks of time is still an answer.
+    "failed to fetch https://registry.npmjs.org/express: HTTP Error 522: Connection timed out",
+    "failed to fetch https://registry.npmjs.org/express: HTTP Error 408: Request timed out",
+])
+def test_other_fetch_errors_keep_their_words(message, capsys, monkeypatch):
+    from skilltotal.collector import CollectionError
+
+    def refuse(*args, **kwargs):
+        raise CollectionError(message)
+
+    monkeypatch.setattr("skilltotal.collector.collect", refuse)
+    monkeypatch.setattr("skilltotal.engine.collect", refuse, raising=False)
+    assert main(["scan", "npm:express@9"]) == EXIT_ERROR
+    assert message in capsys.readouterr().err

@@ -2,14 +2,16 @@
 
 Commands:
     skilltotal scan <source> [--json|--sarif] [--output FILE]
-                             [--fail-on LEVEL|none | --fail-on-high] [--fail-on-score N]
+                             [--fail-on LEVEL|none] [--fail-on-score N]
                              [--fail-on-unanalyzed] [--fail-on-default LEVEL]
                              [--exclude GLOB ...] [--config FILE | --no-config] [--staged]
                              [--baseline FILE | --write-baseline FILE]
                              [--sarif-uri-prefix PATH] [--sarif-category NAME]
         <source>: a local directory, an archive (.zip/.tar.gz/.tgz/.tar/.tar.bz2/.tar.xz,
-        or a .mcpb/.dxt/.whl/.vsix package) or a single file, a git URL, or an
-        npm:<name> / pypi:<name> package spec.
+        or a .mcpb/.dxt/.whl/.vsix package) or a single file, a git URL, an
+        npm:<name> / pypi:<name> package spec, or an editor extension as
+        vscode:<publisher>.<name> (Visual Studio Marketplace) / openvsx:<namespace>.<name>
+        (Open VSX) or its marketplace link.
         Optional project config: .skilltotal.toml (fail_on, fail_on_score, fail_on_unanalyzed,
         exclude, ignore, baseline, and a per-rule [policy] table with block/warn/ignore
         actions), read from the current directory (or --config FILE; --no-config ignores it).
@@ -28,8 +30,12 @@ Commands:
         block; scored risk at/above the block level blocks; capabilities alone never do.
         --accept FILE accepts reviewed false positives (one component at one exact version);
         --write-accept FILE drafts entries for what blocks, each reason left to fill in.
-    skilltotal inventory [--json] [--no-scan] [--project DIR] [--accept FILE]
+    skilltotal inventory [--json | --html FILE] [--no-scan] [--project DIR] [--accept FILE]
         discover AI components installed on this machine (agent configs / MCP servers), then scan.
+        --html FILE writes one self-contained page to send to someone else.
+    skilltotal watch [--json] [--quiet] [--project DIR] [--state FILE] [--accept FILE] [--disable]
+        scan only what is new or changed among the installed components: installs and updates no
+        hook sees. Exit 2 while one is flagged; nothing is edited unless --disable is given.
     skilltotal rules list [--json]
     skilltotal mcp
         run SkillTotal as an MCP server on stdio, so agents can scan components before
@@ -41,6 +47,9 @@ Commands:
         CI strict mode (CI or SKILLTOTAL_STRICT set), where what would be asked is denied. A
         scan that outlasts the wait goes on in the background and keeps its verdict for the
         next run of the command.
+    skilltotal hook install|uninstall|status
+        register the same check with Cursor, Windsurf, Devin, Codex, Gemini CLI and VS Code
+        Copilot (`skilltotal hook <agent>` answers each in its format).
 
 Exit codes:
     0  success
@@ -60,23 +69,48 @@ import re
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from skilltotal import RULESET_VERSION, __version__, parallel
-from skilltotal.guard import BLOCK_LEVELS, DEFAULT_BLOCK_LEVEL, evaluate, evaluate_installed
+from skilltotal import RULESET_DATE, RULESET_VERSION, __version__, parallel
+from skilltotal.deprecations import DEPRECATED, notice
+from skilltotal.guard import (
+    BLOCK_LEVELS,
+    DEFAULT_BLOCK_LEVEL,
+    evaluate,
+    evaluate_installed,
+    with_release_age,
+)
+from skilltotal.untrusted_path import is_network_or_device
 
 # The engine, the collector and the scanners are imported inside the commands that use them:
 # the Claude Code hook starts this CLI before every install-like Bash command the agent runs, and
 # loading the whole engine for a command that turns out to install nothing costs most of a second.
 if TYPE_CHECKING:
+    from datetime import date, timedelta
+
     from skilltotal.accept import AcceptList, Applied
+    from skilltotal.collector import Release
     from skilltotal.config import Config
     from skilltotal.hook_scan import Marker, Pending, ScanContinues
+    from skilltotal.release_age import ReleaseAge
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_FAIL_ON_HIGH = 2
+
+
+# What `skilltotal` alone prints. The exit code stays that of a usage error.
+_START_HERE = """\
+SkillTotal checks a package, MCP server, agent skill or repository before you install it.
+
+  skilltotal scan npm:express     report on a package (npm:NAME, pypi:NAME or a git URL)
+  skilltotal scan ./my-skill      report on a folder, an archive or a file
+  skilltotal guard npm:express    allow or block; exit code 2 means block
+
+All commands: skilltotal --help
+"""
 
 
 class _Parser(argparse.ArgumentParser):
@@ -106,13 +140,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan = sub.add_parser(
         "scan",
-        help="Scan a component: a local path/archive/file, a git URL, or an npm:/pypi: package.",
+        help=("Scan a component: a local path/archive/file, a git URL, an npm:/pypi: package, or "
+              "a vscode:/openvsx: editor extension."),
     )
     scan.add_argument(
         "source",
         help=(
             "Local directory, archive (.zip/.tar.gz/.tgz/.tar/.tar.bz2/.tar.xz, "
-            ".mcpb/.dxt/.whl/.vsix) or single file, git URL, or npm:<name> / pypi:<name>."
+            ".mcpb/.dxt/.whl/.vsix) or single file, git URL, npm:<name> / pypi:<name>, or "
+            "vscode:<publisher>.<name> / openvsx:<namespace>.<name> (or a Visual Studio "
+            "Marketplace / Open VSX link)."
         ),
     )
     output_format = scan.add_mutually_exclusive_group()
@@ -163,12 +200,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     scan.add_argument(
-        "--fail-on-high",
+        "--fail-on-high",  # deprecated
         action="store_true",
-        help=(
-            "Exit with code 2 on a high or critical finding (alias for --fail-on high). "
-            "Malicious indicators trip it at any severity; capabilities never do."
-        ),
+        help=argparse.SUPPRESS,
     )
     scan.add_argument(
         "--fail-on",
@@ -220,13 +254,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _config_arguments(scan)
     scan.add_argument(
-        "--provenance",
+        "--provenance",  # deprecated
         action="store_true",
-        help=(
-            "Also fetch registry metadata for npm:/pypi: sources and report provenance "
-            "signals (recently published, deprecated/yanked, no recent releases, no "
-            "repository link) as needs_review entries. Opt-in; never affects the score."
-        ),
+        help=argparse.SUPPRESS,
     )
 
     diff = sub.add_parser(
@@ -324,6 +354,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _installed_arguments(guard, "With --installed: ")
+    _known_malware_argument(guard, "With --installed: ")
+    guard.add_argument(
+        "--min-age",
+        metavar="AGE",
+        type=_age_arg,
+        default=None,
+        help=(
+            "Also block a release published less than AGE ago (7d, 48h, 2w), by the registry's "
+            "date, and one whose age is not known. Overrides [policy] min_age in your own "
+            "~/.skilltotal.toml; 0d turns that off for this run. Off by default."
+        ),
+    )
     _accept_arguments(guard, "blocks")
     guard.add_argument("--json", action="store_true", help="Emit JSON to stdout.")
 
@@ -341,13 +383,53 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     inv.add_argument(
+        "--html",
+        metavar="FILE",
+        help="Write the inventory and its verdicts to FILE as one self-contained HTML page to "
+             "send to someone else: no scripts, nothing loaded from the network, home folders "
+             "shown as ~. Not together with --json or --sbom.",
+    )
+    inv.add_argument(
         "--no-scan", action="store_true", help="Only list discovered components, do not scan."
     )
     inv.add_argument(
         "--project", metavar="DIR", help="Also look for project-local agent configs in DIR."
     )
     _installed_arguments(inv, "")
-    _accept_arguments(inv, "flags (high risk, malicious, or blocked by the guard)")
+    _known_malware_argument(inv, "")
+    _accept_arguments(inv)
+
+    watch = sub.add_parser(
+        "watch",
+        help="Scan only what changed among the installed components (the sentinel).",
+        description="Compare what is installed with the last run and scan only what is new or "
+                    "changed: updates and installs no hook sees. Exit 2 while a component is "
+                    "flagged, 1 when a scan failed, 0 otherwise. Nothing is edited unless "
+                    "--disable is given.",
+    )
+    watch.add_argument("--json", action="store_true", help="Emit JSON to stdout.")
+    watch.add_argument(
+        "--project", metavar="DIR", help="Also look for project-local agent configs in DIR."
+    )
+    _installed_arguments(watch, "")
+    watch.add_argument("--accept", metavar="FILE",
+                       help="Accept the reviewed findings FILE lists, each for one component "
+                            "at one exact version.")
+    watch.add_argument("--block-on", choices=BLOCK_LEVELS, default=None,
+                       help="What flags a component, as in `guard`.")
+    watch.add_argument(
+        "--disable", action="store_true",
+        help="Turn off a Claude Code plugin with malicious indicators (in enabledPlugins). "
+             "Nothing else is ever changed.",
+    )
+    watch.add_argument("--quiet", action="store_true",
+                       help="Print only what is flagged and, on stderr, why a scan failed.")
+    watch.add_argument("--known-malware", action="store_true",  # deprecated, has no effect
+                       help=argparse.SUPPRESS)
+    watch.add_argument("--session", action="store_true", help=argparse.SUPPRESS)
+    # The directory's plugin passes its folder, which a CLI too old for that plugin refuses.
+    watch.add_argument("--plugin", metavar="DIR", help=argparse.SUPPRESS)
+    watch.set_defaults(write_accept=None)
 
     rules = sub.add_parser("rules", help="Inspect the detection rules.")
     rules_sub = rules.add_subparsers(dest="rules_command", required=True)
@@ -364,7 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     hook = sub.add_parser(
         "hook",
-        help="Agent hook entry points (used by the SkillTotal Claude Code plugin).",
+        help="The install check for coding agents, and install, uninstall and status.",
     )
     agents = hook.add_subparsers(dest="agent", required=True, metavar="agent")
     claude_code = agents.add_parser(
@@ -381,12 +463,43 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"The hook protocol the caller needs (this CLI speaks {HOOK_PROTOCOL}); a higher "
              f"one exits 1, so the plugin can tell a CLI older than itself.",
     )
+    claude_code.add_argument(
+        "--plugin", metavar="DIR",
+        help="The folder of the plugin that runs this hook: the answer then says when this CLI is "
+             "older than that plugin, and an empty stdin exits 1 instead of passing in silence.",
+    )
+    for name, title in HOOK_AGENTS.items():
+        answers = agents.add_parser(
+            name, help=f"{title} hook: the same check, in {title}'s hook format."
+                       + (" Deprecated." if f"hook {name}" in DEPRECATED else ""),
+            description=f"{title} hook: reads one hook event (JSON) on stdin and answers in "
+                        f"{title}'s format. `skilltotal hook install` registers it. The settings "
+                        f"are those of `skilltotal hook claude-code --help`.",
+        )
+        if name == "cursor":
+            answers.add_argument(
+                "--fail-closed", action="store_true",
+                help="For a hooks.json that sets failClosed, where the exit code this hook "
+                     "otherwise uses for no opinion would block the command.")
+    for name, what in (("install", "Register the hook with the agents installed here."),
+                       ("uninstall", "Remove SkillTotal's hook from the agents' configs.")):
+        setup = agents.add_parser(name, help=what, description=what)
+        setup.add_argument("--agent", dest="target", default="all",
+                           choices=("all", *HOOK_INSTALLABLE),
+                           help="One agent, or every agent found on this machine (default).")
+        setup.add_argument("--scope", default="user", choices=("user", "project"),
+                           help="Your own config, or the current project's.")
+        setup.add_argument("--dry-run", action="store_true",
+                           help="Show the change as a diff and write nothing.")
+    status = agents.add_parser(
+        "status", help="List which agents are protected, and any version mismatch.")
+    status.add_argument("--json", action="store_true", help="Emit JSON to stdout.")
 
     return parser
 
 
 def _installed_arguments(sub: argparse.ArgumentParser, prefix: str) -> None:
-    """The options `inventory` and `guard --installed` share."""
+    """The options `inventory`, `guard --installed` and `watch` share."""
     sub.add_argument(
         "--no-extensions",
         action="store_true",
@@ -402,8 +515,22 @@ def _installed_arguments(sub: argparse.ArgumentParser, prefix: str) -> None:
     )
 
 
-def _accept_arguments(sub: argparse.ArgumentParser, flagged: str) -> None:
-    """--accept and --write-accept, which `guard` and `inventory` share."""
+def _known_malware_argument(sub: argparse.ArgumentParser, prefix: str) -> None:
+    """--known-malware, which `inventory` and `guard --installed` share. `watch` only accepts it,
+    as deprecated: it runs on its own, looks only at what changed and answers from its state file,
+    not from OSV."""
+    sub.add_argument(
+        "--known-malware",
+        action="store_true",
+        help=prefix + "Also ask OSV (api.osv.dev) whether the exact version of each npm or PyPI "
+        "component is a known malicious release. Sends package names and versions, nothing else; "
+        "without this option nothing is sent to OSV.",
+    )
+
+
+def _accept_arguments(sub: argparse.ArgumentParser, flagged: str = "") -> None:
+    """--accept and --write-accept, which `guard` and `inventory` share. The second is deprecated
+    in `inventory`: without ``flagged`` the help leaves it out."""
     sub.add_argument(
         "--accept",
         metavar="FILE",
@@ -415,8 +542,14 @@ def _accept_arguments(sub: argparse.ArgumentParser, flagged: str) -> None:
         "--write-accept",
         metavar="FILE",
         help=f"Add an entry to FILE for each component this run {flagged}, with an empty "
-        "reason to fill in (FILE is refused until every reason is), and exit 0.",
+        "reason to fill in (FILE is refused until every reason is), and exit 0."
+        if flagged else argparse.SUPPRESS,
     )
+
+
+def _warn_deprecated(item: str) -> None:
+    """One stderr line. Never for a hook, whose output an agent reads."""
+    print(f"warning: {notice(item)}", file=sys.stderr)
 
 
 def _config_arguments(sub: argparse.ArgumentParser) -> None:
@@ -470,6 +603,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 stream.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
+    if not (sys.argv[1:] if argv is None else argv):
+        parser.exit(EXIT_ERROR, _START_HERE)
     args = parser.parse_args(argv)
     bad = invalid_settings(os.environ)
     if bad:
@@ -486,6 +621,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_guard(args)
     if args.command == "inventory":
         return _cmd_inventory(args)
+    if args.command == "watch":
+        return _cmd_watch(args)
     if args.command == "rules":
         return _cmd_rules(args)
     if args.command == "mcp":
@@ -507,6 +644,26 @@ def invalid_settings(environ) -> str:
         if raw and not (raw.isdigit() and int(raw) > 0):
             return f"{name} must be a positive whole number, not {raw!r}"
     return ""
+
+
+# The installed rules are called old after this many days. The scanner never looks for a newer
+# release, so a person who does not update keeps the rules of the day they installed.
+RULES_NOTE_AFTER_DAYS = 90
+
+
+def old_rules_note(today: date | None = None) -> str:
+    """One line for the console when the installed ruleset was released more than
+    ``RULES_NOTE_AFTER_DAYS`` days before ``today`` (the UTC date when not given), else ``""``.
+    It reads the release date the package carries: no network call, and no effect on the report,
+    the gates or the exit code."""
+    import datetime
+
+    if today is None:
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+    age = (today - datetime.date.fromisoformat(RULESET_DATE)).days
+    if age <= RULES_NOTE_AFTER_DAYS:
+        return ""
+    return f"note: these detection rules were released {age} days ago; {HOOK_UPDATE}."
 
 
 def _emit(text: str) -> None:
@@ -564,30 +721,16 @@ class _ProgressLine:
             self._width = 0
 
 
-def _own_report(source: str, output: str | None) -> list[str]:
-    """The report file this scan writes, when it lies inside the folder scanned: a pipeline that
-    runs `scan . --sarif --output skilltotal.sarif` on every build would otherwise read the last
-    build's report, whose rule descriptions quote detection patterns, and fail a clean repository.
-    """
-    if not output:
-        return []
-    try:
-        relpath = Path(output).resolve().relative_to(Path(source).expanduser().resolve())
-    except (OSError, ValueError):
-        return []
-    # An exclude is a glob; a literal file name must not act as one.
-    return ["".join(f"[{c}]" if c in "*?[" else c for c in relpath.as_posix())]
-
-
 class StagedError(Exception):
     """``--staged`` could not read git's index for the source."""
 
 
 @contextlib.contextmanager
-def _staged_snapshot(source: str):
+def _staged_snapshot(source: str, lost: list[str] | None = None):
     """A temporary copy of what the next commit would contain under ``source`` (a folder in a git
     work tree): the staged blobs, read with ``git cat-file`` and written by path. The copy keeps
-    the repository's own name, so the component reads as itself; it is removed afterwards."""
+    the repository's own name, so the component reads as itself; it is removed afterwards. The
+    staged files that could not be written there are added to ``lost``."""
     import subprocess  # nosec B404 - runs git with fixed arguments, never a shell
     import tempfile
 
@@ -622,12 +765,24 @@ def _staged_snapshot(source: str):
                 raise StagedError(error or f"git {argv[0]} failed")
             return done.stdout
 
-        top = Path(os.fsdecode(run("rev-parse", "--show-toplevel")).strip()).resolve()
+        here = folder.resolve()
+        # `core.worktree` in the repository's own config can name any other place, a network
+        # share among them: that is judged by its name first.
+        shown = os.fsdecode(run("rev-parse", "--show-toplevel")).strip()
+        elsewhere = StagedError(f"the work tree of the repository of {source} is somewhere else "
+                                "(core.worktree in its git config)")
+        if is_network_or_device(shown) and not is_network_or_device(str(here)):
+            raise elsewhere
+        top = Path(shown).resolve()
+        if not here.is_relative_to(top):
+            raise elsewhere
         copy = Path(tmp) / "copy" / (top.name or "repo")
-        target = copy / folder.resolve().relative_to(top)
+        target = copy / here.relative_to(top)
         target.mkdir(parents=True)
         # Run inside `source`, ls-files lists only what is staged under it, relative to it.
-        _write_blobs(base, env, run("ls-files", "--stage", "-z"), target)
+        missing = _write_blobs(base, env, run("ls-files", "--stage", "-z"), target)
+        if lost is not None:
+            lost.extend(missing)
         yield target
 
 
@@ -649,53 +804,62 @@ def _staged_parts(path: str) -> list[str] | None:
     return parts
 
 
-def _write_blobs(base: list[str], env: dict[str, str], listing: bytes, root: Path) -> None:
+def _write_blobs(base: list[str], env: dict[str, str], listing: bytes, root: Path) -> list[str]:
     """Write each staged regular file of ``listing`` (``git ls-files --stage -z``) under ``root``,
     its content read raw with ``git cat-file --batch``. A link (mode 120000), a submodule and an
     unmerged entry are left out, as the scan of a folder skips links; nothing is ever created
-    except plain folders and files, so no write can be redirected out of ``root``."""
+    except plain folders and files, so no write can be redirected out of ``root``. Returns the
+    regular files that are not there: a name this system cannot store or takes for that of a file
+    already written, and an object the repository does not have."""
     import subprocess  # nosec B404 - runs git with fixed arguments, never a shell
 
     entries = []
+    lost: list[str] = []
     for record in listing.split(b"\0"):
         meta, _, raw_path = record.partition(b"\t")
         fields = meta.split(b" ")
         if len(fields) != 3 or fields[0] not in (b"100644", b"100755") or fields[2] != b"0":
             continue
-        parts = _staged_parts(os.fsdecode(raw_path))
-        if parts is not None:
-            entries.append((fields[1], fields[0] == b"100755", root.joinpath(*parts)))
+        name = raw_path.decode("utf-8", "replace")
+        parts = _staged_parts(raw_path.decode("utf-8", "surrogateescape"))
+        if parts is None:
+            lost.append(name)
+        else:
+            entries.append((fields[1], fields[0] == b"100755", root.joinpath(*parts), name))
     if not entries:
-        return
+        return lost
     with subprocess.Popen(  # nosec B603 - fixed git arguments, no shell
             [*base, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, env=env) as proc:
         assert proc.stdin is not None and proc.stdout is not None  # nosec B101 - set by PIPE
         try:
             # One object at a time: each answer is read whole before the next is asked for.
-            for sha, executable, dest in entries:
+            for sha, executable, dest, name in entries:
                 proc.stdin.write(sha + b"\n")
                 proc.stdin.flush()
                 header = proc.stdout.readline().split()
                 if len(header) != 3 or header[1] != b"blob":
                     if not header:
                         raise StagedError("git cat-file stopped answering")
-                    continue  # missing: nothing to write
+                    lost.append(name)  # missing: nothing to write
+                    continue
                 size = int(header[2])
                 data = proc.stdout.read(size + 1)[:size]  # each object ends with a newline
                 if len(data) != size:
                     raise StagedError("git cat-file stopped answering")
                 try:
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(data)
+                    with dest.open("xb") as handle:  # never over `Setup.sh` when it is `setup.sh`
+                        handle.write(data)
                     if executable and os.name != "nt":
                         dest.chmod(0o755)
                 except OSError:
-                    continue  # a path this file system cannot hold
+                    lost.append(name)  # a path this file system cannot hold, or holds already
         finally:
             proc.stdin.close()
             proc.stdout.read()
             proc.wait()
+    return lost
 
 
 # Once a day at most, a scan removes the temporary folders of scans that were killed (a CI job
@@ -739,10 +903,15 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     from skilltotal.baseline import build_baseline, load_baseline
     from skilltotal.collector import CollectionError, classify_source
     from skilltotal.config import ConfigError
-    from skilltotal.engine import analyze
+    from skilltotal.config_hides import FirstScan, add_to_report, find_hidden, hiding_of
+    from skilltotal.engine import add_lost_files, analyze
     from skilltotal.report import render_json, render_summary_text, render_text
     from skilltotal.sarif import render_sarif
 
+    if args.fail_on_high:
+        _warn_deprecated("scan --fail-on-high")
+    if args.provenance:
+        _warn_deprecated("scan --provenance")
     _sweep_stale_temp_dirs_daily()
 
     try:
@@ -759,7 +928,14 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                   file=sys.stderr)
             return EXIT_ERROR
 
-    baseline_path = args.baseline or config.baseline_path()
+    # A config found in the current folder may be somebody else's: what it hides is worked out
+    # after the scan and said in the report. One named with --config is the person's.
+    hiding = None
+    try:
+        baseline_path = args.baseline or config.baseline_path()
+    except ConfigError as exc:
+        print(f"error: {_diagnostic(str(exc))}", file=sys.stderr)
+        return EXIT_ERROR
     suppress: set[str] = set()
     if baseline_path:
         # A device (`CON`, a FIFO) is never a baseline: reading one waits for input forever.
@@ -770,12 +946,17 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             return EXIT_ERROR
         try:
             suppress = load_baseline(baseline_path)
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             print(f"error: cannot read baseline {_one_line(str(baseline_path))}: "
                   f"{_diagnostic(str(exc))}", file=sys.stderr)
             return EXIT_ERROR
 
-    exclude = [*config.exclude, *args.exclude, *_own_report(args.source, args.output)]
+    if not args.config:
+        hiding = hiding_of(config, () if args.baseline else suppress)
+    # A report the last run of a pipeline wrote into the scanned folder is not excluded by its
+    # name, which a file of the component can carry too: file_index.is_skilltotal_output knows it
+    # by its content, and the report lists it.
+    exclude = [*config.exclude, *args.exclude]
     # A large package takes minutes (thousands of files): on a terminal, say what is happening so
     # the wait does not read as a hang. Never in a pipe or a CI log.
     progress = _ProgressLine(sys.stderr) if sys.stderr.isatty() else None
@@ -784,17 +965,32 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     # able to silence its own findings.
     markers_apply = (classify_source(args.source) == "local"
                      and Path(args.source).expanduser().is_dir())
+    first = FirstScan() if hiding else None
+
+    def add_hidden(root: Path, report) -> None:
+        if hiding and first:
+            hidden = find_hidden(
+                root, report, hiding, first, exclude=args.exclude,
+                suppress=suppress if args.baseline else None,
+                inline_ignores=markers_apply, progress=progress,
+            )
+            if hidden:
+                add_to_report(report, hidden)
+
+    lost: list[str] = []
     try:
         with contextlib.ExitStack() as stack:
             target = args.source
             if args.staged:
-                target = str(stack.enter_context(_staged_snapshot(args.source)))
+                target = str(stack.enter_context(_staged_snapshot(args.source, lost)))
             if progress is not None:
                 progress("Fetching")
             report = analyze(
                 target, suppress=suppress, ignore_rules=config.ignored_rules(), exclude=exclude,
                 inline_ignores=markers_apply, progress=progress,
+                scan_cache=first, then=add_hidden,
             )
+            add_lost_files(report, lost)
             report.component.source = args.source  # not the snapshot's temporary path
     except StagedError as exc:
         print(f"error: --staged: {_diagnostic(str(exc))}", file=sys.stderr)
@@ -807,7 +1003,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             print(f"error: {_one_line(args.source)}: the repository was not found, or it is "
                   "private (a private repository needs git credentials)", file=sys.stderr)
         else:
-            print(f"error: {_diagnostic(str(exc))}", file=sys.stderr)
+            print(f"error: {_fetch_error(exc, args.source)}", file=sys.stderr)
         if _joined_by_trailing_backslash(args.source):
             print("hint: a trailing backslash before the closing quote joined your arguments; "
                   "drop the trailing \\ (write '.\\my folder', not '.\\my folder\\')",
@@ -840,6 +1036,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             print(f"warning: baseline {_one_line(str(baseline_path))} hides malicious "
                   f"indicator(s) {', '.join(silenced)}; the verdict and the gate do not see them",
                   file=sys.stderr)
+
+    if args.output or args.json or args.sarif:
+        # The text report says it in full; a structured one is read by a program, so the log does.
+        _warn_config_hides(report.metadata.get("config_hidden"))
 
     if args.provenance:
         # Provenance is deliberately a CLI-layer add-on: the engine stays component-only,
@@ -911,19 +1111,31 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         _emit(structured)
     else:
         # Inline markers are honored only for a local folder (see `inline_ignores` above).
-        _emit(render_text(report, markers_apply=markers_apply))
+        _emit(render_text(report, markers_apply=markers_apply,
+                          gate_hint=_gate_hint(args, config, report)))
+
+    # Only where a person reads the console: after a text report or the summary of --output. JSON
+    # and SARIF on stdout get no extra line.
+    note = old_rules_note() if args.output or not (args.sarif or args.json) else ""
+    if note:
+        print(note, file=sys.stderr)
 
     if args.write_baseline:
         # An adoption step: the findings it records are the ones being accepted.
         return EXIT_OK
 
     gate = _scan_gate(args, config)
+    from skilltotal.models import SKIPPED_FOLDERS
+    from skilltotal.not_analyzed import folders_skipped
+
     gaps = _unanalyzed(report)
-    if gaps:
+    # Skipped folders are said here and in the verdict, and fail no gate.
+    said = gaps + ([SKIPPED_FOLDERS] if folders_skipped(report.verdict) else [])
+    if said:
         # Always said in the log, whether or not a gate counts it: with --json or --sarif the
         # report is all stdout carries (SARIF has no needs_review), and a file the scan did not
         # read must never pass in silence. Only failing on it is opt-in.
-        print(f"Not everything was analyzed: {'; '.join(gaps)}.", file=sys.stderr)
+        print(f"Not everything was analyzed: {'; '.join(said)}.", file=sys.stderr)
     failures = _gate_failures(report, gate.level, gate.score, gate.policy,
                               level_label=gate.level_label, score_label=gate.score_label)
     if gaps and gate.unanalyzed:
@@ -931,6 +1143,16 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     for failure in failures:
         print(f"gate: {failure}", file=sys.stderr)
     return EXIT_FAIL_ON_HIGH if failures else EXIT_OK
+
+
+def _warn_config_hides(hidden: dict | None) -> None:
+    """Name on stderr what a config found in the current folder keeps out of the report."""
+    from skilltotal.config_hides import describe, is_notable
+
+    if hidden and is_notable(hidden):
+        rules = ", ".join(r["id"] for r in hidden["rules"] if r["threat_class"] != "capability")
+        print(f"warning: {_one_line(describe(hidden))}" + (f": {rules}" if rules else ""),
+              file=sys.stderr)
 
 
 class _Gate(NamedTuple):
@@ -977,6 +1199,19 @@ def _scan_gate(args: argparse.Namespace, config: Config) -> _Gate:
     return _Gate(level, level_label, score, score_label, unanalyzed, unanalyzed_label, policy)
 
 
+def _gate_hint(args: argparse.Namespace, config: Config, report) -> str:
+    """The option that would make this scan exit 2, for a person who set no gate and has a result
+    one would stop; empty otherwise. It names the highest level that trips on this very report."""
+    if args.fail_on or args.write_baseline:  # `--fail-on none` is a choice too
+        return ""
+    gate = _scan_gate(args, config)
+    if (gate.level or gate.score is not None or gate.unanalyzed
+            or "block" in gate.policy.values()):
+        return ""
+    return next((f"--fail-on {level}" for level in ("high", "medium", "low")
+                 if _gate_failures(report, level, None, gate.policy)), "")
+
+
 def _unanalyzed(report) -> list[str]:
     """The titles of the needs_review notes that say a file, or a part of one, was not analyzed."""
     from skilltotal.models import UNANALYZED_TITLES
@@ -995,7 +1230,6 @@ def _cmd_diff(args: argparse.Namespace) -> int:
     except ConfigError as exc:  # a gate that would silently be off
         print(f"error: {_diagnostic(str(exc))}", file=sys.stderr)
         return EXIT_ERROR
-    exclude = [*config.exclude, *args.exclude]
     problem = _output_problem(args.output) if args.output else ""
     if problem:  # known before two scans, not after them
         print(f"error: cannot write the diff report to {_one_line(args.output)}: {problem}",
@@ -1003,18 +1237,21 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     try:
-        old_report, old_saved = _resolve_diff_side(args.old, config, exclude)
-        new_report, new_saved = _resolve_diff_side(args.new, config, exclude)
+        old_report, old_saved = _resolve_diff_side(args.old, config, args)
+        new_report, new_saved = _resolve_diff_side(args.new, config, args)
     except CollectionError as exc:
-        print(f"error: {_diagnostic(str(exc))}", file=sys.stderr)
+        print(f"error: {_fetch_error(exc, f'{args.old} or {args.new}')}", file=sys.stderr)
         return EXIT_ERROR
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"error: cannot read report: {_diagnostic(str(exc))}", file=sys.stderr)
         return EXIT_ERROR
 
     diff = diff_reports(old_report, new_report)
     if config.path is not None:
         print(f"config applied: {_one_line(config.describe())}", file=sys.stderr)
+    for saved, report in ((old_saved, old_report), (new_saved, new_report)):
+        if not saved:
+            _warn_config_hides(report["metadata"].get("config_hidden"))
     # A saved report is taken as it says: whoever wrote the file wrote its findings. The gate
     # below compares what the file claims, so the log says that no scan stands behind it.
     for side, source, saved in (("old", args.old, old_saved), ("new", args.new, new_saved)):
@@ -1073,34 +1310,141 @@ def _new_risk(diff, level: str) -> list[dict]:
     return tripping
 
 
-def _resolve_diff_side(source: str, config: Config, exclude: list[str]) -> tuple[dict, bool]:
+def _resolve_diff_side(source: str, config: Config, args: argparse.Namespace) -> tuple[dict, bool]:
     """Resolve one diff side: a saved JSON report is loaded, anything else is scanned. Returns
     the report and whether it was a saved one."""
+    from skilltotal.config_hides import FirstScan, add_to_report, find_hidden, hiding_of
     from skilltotal.engine import analyze
 
     path = Path(source)
     if path.is_file() and path.suffix.lower() == ".json":
-        data = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except RecursionError:
+            raise ValueError("it is nested too deeply") from None
         if isinstance(data, dict) and {"component", "risk_score", "findings"} <= data.keys():
             return data, True
         # A .json file that is not a saved report (e.g. a bare package.json) is scanned
         # like any other single-file source.
-    report = analyze(source, ignore_rules=config.ignored_rules(), exclude=exclude)
+    hiding = None if args.config else hiding_of(config)
+    first = FirstScan() if hiding else None
+
+    def add_hidden(root: Path, report) -> None:
+        if hiding and first:
+            hidden = find_hidden(root, report, hiding, first, exclude=args.exclude)
+            if hidden:
+                add_to_report(report, hidden)
+
+    report = analyze(source, ignore_rules=config.ignored_rules(),
+                     exclude=[*config.exclude, *args.exclude], scan_cache=first, then=add_hidden)
     return report.to_dict(), False
 
 
+# What `guard --installed --min-age` says of a component on disk that nothing else blocks.
+AGE_NOT_KNOWN = "age not known"
+
+
+# How long guard waits, once a scan is done, for a date it asked for when the scan began.
+AGE_WAIT_S = 120.0
+
+
+def _ask_dates(release: Release, keep=None, **options):
+    """Asks for a release's publication dates in a thread, beside its scan. Returns a function of
+    the seconds left that gives the answer of ``release_dates``; a thread, for the same reason as
+    ``_hook_lookup``. ``keep`` is called with dates that cost a request. No request, and no thread,
+    when ``release`` already has them."""
+    from skilltotal.collector import release_dates
+    from skilltotal.release_age import NO_ANSWER, NOT_READ
+
+    if release.published is not None:
+        known = release_dates(release)
+        return lambda wait_s: known
+    found: list = []
+
+    def ask() -> None:
+        try:
+            found.append(release_dates(release, **options))
+        except Exception:  # noqa: BLE001 - an age that is not known, whatever went wrong
+            found.append((None, NOT_READ))
+        if keep is not None and found[0][0] is not None:
+            with contextlib.suppress(Exception):  # the date is good, kept or not
+                keep(found[0][0])
+
+    lookup = threading.Thread(target=ask, daemon=True)
+    lookup.start()
+
+    def answer(wait_s: float) -> tuple:
+        lookup.join(max(0.0, wait_s))
+        return found[0] if found else (None, NO_ANSWER)
+
+    return answer
+
+
+def _with_dates(analyze, limit: timedelta | None) -> tuple:
+    """``analyze`` with the publication date asked for as soon as the registry names the release,
+    and a dict that then holds that ``release`` and its ``dates``; without a limit ``analyze`` as
+    it is, which asks for nothing."""
+    seen: dict = {}
+
+    def on_release(release: Release) -> None:
+        # A second scan of the same release (_scan_accepting) sends no second request.
+        if (not seen or seen["release"].source != release.source
+                or release.published is not None):
+            seen["release"], seen["dates"] = release, _ask_dates(release)
+
+    return (functools.partial(analyze, on_release=on_release) if limit else analyze), seen
+
+
+def _release_age(limit: timedelta, seen: dict, acc: _Accept, key: str) -> ReleaseAge:
+    """The age of the release scanned last. Its version is the registry's: the package's own
+    manifest can name another, an accepted one for example."""
+    from skilltotal.release_age import NO_REGISTRY, ReleaseAge, judge
+
+    if not seen:
+        return ReleaseAge(limit, why=NO_REGISTRY)
+    version = seen["release"].version
+    dates, why = seen["dates"](AGE_WAIT_S)
+    age = judge(limit, version, dates, why=why)
+    reason = acc.entries.release_age(key, version) if acc.entries is not None else None
+    return replace(age, accepted=reason) if reason else age
+
+
+def _age_drafts(key: str, age: ReleaseAge | None) -> list[dict]:
+    """The --write-accept entry for a release blocked for its age."""
+    from skilltotal.accept import draft_age_entry
+
+    if age is None or age.allow:
+        return []
+    if age.version:
+        return [draft_age_entry(key, age.version)]
+    print(f"note: the age of {_one_line(key)} cannot be accepted: no registry names its version",
+          file=sys.stderr)
+    return []
+
+
 def _cmd_guard(args: argparse.Namespace) -> int:
-    from skilltotal.collector import CollectionError
+    from skilltotal.collector import CollectionError, classify_source
+    from skilltotal.config import ConfigError, user_min_age
     from skilltotal.engine import analyze
+    from skilltotal.inventory import EDITOR_EXTENSION
     from skilltotal.report import render_guard_json, render_guard_text
 
     if args.installed == bool(args.source):
         print("error: pass a source to check, or --installed (not both)", file=sys.stderr)
         return EXIT_ERROR
+    notes: list[str] = []
+    try:
+        limit = (user_min_age(notes) if args.min_age is None else args.min_age) or None
+    except ConfigError as exc:
+        print(f"error: {_diagnostic(str(exc))}", file=sys.stderr)
+        return EXIT_ERROR
+    for note in notes:
+        print(f"note: {_diagnostic(note)}", file=sys.stderr)
     if args.installed:
-        return _guard_installed(args)
-    if args.state or args.no_extensions:
-        print("error: --state and --no-extensions go with --installed", file=sys.stderr)
+        return _guard_installed(args, limit)
+    if args.state or args.no_extensions or args.known_malware:
+        print("error: --state, --no-extensions and --known-malware go with --installed",
+              file=sys.stderr)
         return EXIT_ERROR
     acc = _open_accept(args)
     if acc is None:
@@ -1109,32 +1453,48 @@ def _cmd_guard(args: argparse.Namespace) -> int:
     from skilltotal.accept import source_key
 
     key = source_key(args.source)
+    analyze, seen = _with_dates(analyze, limit)
     try:
         report, version, accepted = _scan_accepting(analyze, args.source, acc.entries, key)
     except CollectionError as exc:
-        print(f"error: {_diagnostic(str(exc))}", file=sys.stderr)
+        print(f"error: {_fetch_error(exc, args.source)}", file=sys.stderr)
         return EXIT_ERROR
-    decision = evaluate(report, args.block_on or DEFAULT_BLOCK_LEVEL)
+    if classify_source(args.source) in ("vscode", "openvsx"):
+        # The same extension is judged the same before and after it is installed.
+        decision = evaluate_installed(report, EDITOR_EXTENSION, args.block_on)
+    else:
+        decision = evaluate(report, args.block_on or DEFAULT_BLOCK_LEVEL)
+    found_clean = decision.allow
+    age = _release_age(limit, seen, acc, key) if limit else None
+    if age is not None:
+        decision = with_release_age(decision, age)
     shown = accepted.to_dict() if accepted else None
     if args.json:
-        print(render_guard_json(args.source, report, decision, shown))
+        print(render_guard_json(args.source, report, decision, shown, age))
     else:
-        print(render_guard_text(args.source, report, decision, shown))
+        print(render_guard_text(args.source, report, decision, shown, age))
     _warn_accepted(acc, key if not version else f"{key}@{version}", accepted)
     if acc.entries is not None:
         _warn_stale(acc, acc.entries.stale(key))
     if args.write_accept:
-        drafts = [] if decision.allow else _drafts(key, version, report)
-        return EXIT_OK if _write_accept(acc, drafts, [] if decision.allow or drafts
-                                        else [args.source]) else EXIT_ERROR
+        drafts = [] if found_clean else _drafts(key, version, report)
+        nothing = [] if found_clean or drafts else [args.source]
+        return EXIT_OK if _write_accept(acc, drafts + _age_drafts(key, age),
+                                        nothing) else EXIT_ERROR
     return EXIT_OK if decision.allow else EXIT_FAIL_ON_HIGH
 
 
-def _guard_installed(args: argparse.Namespace) -> int:
+def _guard_installed(args: argparse.Namespace, limit: timedelta | None = None) -> int:
     """Guard every installed AI component: exit 2 if any of them blocks, else 1 if any could not
     be checked or none was found (unless --allow-unchecked), else 0. What was not checked is never
-    reported as passed: a sweep where every scan failed used to say "ALLOW"."""
+    reported as passed: a sweep where every scan failed used to say "ALLOW".
+
+    ``limit`` is the minimum release age. A package a launcher fetches is held to it like a
+    ``guard <source>``. A plugin, a skill or an extension already on disk has only the version it
+    gives itself, so its age is never known: it is not checked, which fails the sweep, and not
+    blocked, which would say the same of every one of them for good."""
     from skilltotal import engine
+    from skilltotal.collector import classify_source, network_failure
     from skilltotal.drift import component_key
     from skilltotal.inventory import discover
     from skilltotal.report import (
@@ -1145,7 +1505,7 @@ def _guard_installed(args: argparse.Namespace) -> int:
         render_inventory_json,
     )
 
-    if _project_missing(args.project):
+    if _project_missing(args.project) or _lookup_turned_off(args):
         return EXIT_ERROR
     state = _open_state(args.state) if args.state else {}
     if state is None:
@@ -1173,17 +1533,29 @@ def _guard_installed(args: argparse.Namespace) -> int:
             items.append(item)
             continue
         key = component_key(c.host, c.kind, c.name, c.version)
+        analyze, seen = _with_dates(engine.analyze, limit)
         try:
-            report, version, accepted = _scan_accepting(engine.analyze, c.source, acc.entries,
+            report, version, accepted = _scan_accepting(analyze, c.source, acc.entries,
                                                         key, c.version)
         except Exception as exc:  # noqa: BLE001 - one bad item must not abort the sweep
             item["decision"] = "error"
-            item["note"] = str(exc)
+            item["note"] = network_failure(exc, c.source) or str(exc)
             items.append(item)
             continue
+        item["version"] = version
         drift = _track_drift(state, c, report, item, accepted) if args.state else None
         decision = evaluate_installed(report, c.kind, args.block_on, drift)
+        found_clean = decision.allow
+        age = _release_age(limit, seen, acc, key) if limit else None
+        on_disk = age is not None and classify_source(c.source) == "local"
+        if age is not None:
+            item["release_age"] = age.to_dict()
+            if not on_disk:
+                decision = with_release_age(decision, age)
         item["decision"] = "allow" if decision.allow else "block"
+        if age is not None and on_disk and decision.allow:
+            item["decision"] = AGE_NOT_KNOWN
+            item["note"] = age.describe()
         item["risk_level"] = report.get("risk_level", "")
         item["reasons"] = decision.reasons
         if accepted:
@@ -1191,20 +1563,34 @@ def _guard_installed(args: argparse.Namespace) -> int:
             _warn_accepted(acc, c.name, accepted)
         if not decision.allow:
             blocked.append(c.name)
-            found = _drafts(key, version, report)
+            found = [] if found_clean else _drafts(key, version, report)
             drafts.extend(found)
-            if not found:
+            if not (found or found_clean):
                 nothing_to_accept.append(c.name)
+            if args.write_accept and not on_disk:
+                drafts.extend(_age_drafts(key, age))
         items.append(item)
+    malware = _known_malware(items, args)
+    # Names withheld count as not checked too: a repository's own .npmrc can name a custom registry,
+    # and that must not turn a lookup the caller asked for into a pass.
+    lookup_gap = malware is not None and (malware.incomplete or malware.withheld > 0)
+    for item in items:
+        if item.get("known_malware"):
+            if item["decision"] != "block":
+                blocked.append(item["name"])
+            item["decision"] = "block"
+            item["reasons"] = [_malware_reason(item), *item.get("reasons", [])]
     saved = _save_state(args.state, state) if args.state else True
     if acc.entries is not None:
         _warn_stale(acc, acc.entries.stale())
 
     unchecked = {kind: sum(it["decision"] == kind for it in items)
-                 for kind in ("error", "not scanned", "remote", "risky")}
+                 for kind in ("error", "not scanned", "remote", "risky", AGE_NOT_KNOWN)}
     missing = sum(unchecked.values())
     if args.json:
         print(render_inventory_json(items))
+        if malware is not None:
+            print(malware.line(components=True), file=sys.stderr)
     else:
         lines: list[str] = []
         for it in items:
@@ -1219,6 +1605,9 @@ def _guard_installed(args: argparse.Namespace) -> int:
             lines.extend(f"      - {one_line(str(reason))}" for reason in it.get("reasons", []))
             if it.get("accepted"):
                 lines.append(f"      - {one_line(accepted_text(it['accepted']))}")
+            if it.get("release_age", {}).get("accepted_reason"):
+                lines.append("      - release age ACCEPTED: "
+                             f"{one_line(str(it['release_age']['accepted_reason']))}")
             if it.get("drift") and not it["drift"]["blocks"]:
                 lines.append(f"      - {one_line(drift_text(it['drift']))}")
             if it.get("note") and (it["decision"] in unchecked
@@ -1227,7 +1616,7 @@ def _guard_installed(args: argparse.Namespace) -> int:
             lines.extend(f"      - inline secret in its config: {one_line(str(secret))}"
                          for secret in it.get("secrets", []))
         lines.append("")
-        labels = {"remote": "remote (not scannable)"}
+        labels = {"remote": "remote (not scannable)", AGE_NOT_KNOWN: "of unknown release age"}
         counts = ", ".join(f"{n} {labels.get(kind, kind)}"
                            + ("s" if kind == "error" and n > 1 else "")
                            for kind, n in unchecked.items() if n)
@@ -1242,6 +1631,9 @@ def _guard_installed(args: argparse.Namespace) -> int:
             lines.append("UNCHECKED: no installed AI components were found, so nothing was "
                          "checked." if not args.allow_unchecked else
                          "ALLOW: no installed AI components were found.")
+        elif lookup_gap and not (missing or args.allow_unchecked):
+            lines.append("UNCHECKED: the lookup of known malicious releases did not cover every "
+                         "component.")
         elif missing:
             lead = "ALLOW (--allow-unchecked): " if args.allow_unchecked else "UNCHECKED: "
             lines.append(lead + not_checked)
@@ -1250,6 +1642,8 @@ def _guard_installed(args: argparse.Namespace) -> int:
         accepted_count = sum(1 for it in items if it.get("accepted"))
         if accepted_count:
             lines.append(f"{accepted_count} component(s) with findings the accept file accepts.")
+        if malware is not None:
+            lines.append(malware.line(components=True))
         # Names come from config files anyone can write (a repository's `.mcp.json`): their
         # escape sequences must not reach the terminal, as in every other text report.
         print(_terminal_safe("\n".join(lines)))
@@ -1257,23 +1651,28 @@ def _guard_installed(args: argparse.Namespace) -> int:
         return EXIT_OK if _write_accept(acc, drafts, nothing_to_accept) and saved else EXIT_ERROR
     if blocked:
         return EXIT_FAIL_ON_HIGH
-    if (missing or not items) and not args.allow_unchecked:
+    if (missing or not items or lookup_gap) and not args.allow_unchecked:
         return EXIT_ERROR  # could not check: never a silent pass
     return EXIT_OK if saved else EXIT_ERROR
 
 
 def _cmd_inventory(args: argparse.Namespace) -> int:
-    from skilltotal.collector import CollectionError
+    from skilltotal.collector import CollectionError, network_failure
     from skilltotal.drift import component_key
     from skilltotal.engine import analyze
     from skilltotal.inventory import discover
     from skilltotal.report import render_inventory_json, render_inventory_text
 
-    if _project_missing(args.project):
+    if args.write_accept:
+        _warn_deprecated("inventory --write-accept")
+    if _project_missing(args.project) or _lookup_turned_off(args):
         return EXIT_ERROR
     if (args.state or args.accept or args.write_accept) and args.no_scan:
         print("error: --state, --accept and --write-accept need a scan; drop --no-scan",
               file=sys.stderr)
+        return EXIT_ERROR
+    if args.html is not None and (problem := _html_problem(args)):
+        print(f"error: cannot write --html {_one_line(args.html)}: {problem}", file=sys.stderr)
         return EXIT_ERROR
     state = _open_state(args.state) if args.state else {}
     if state is None:
@@ -1284,9 +1683,11 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
     components = _discovered(discover, args)
 
     items: list[dict] = []
+    details: list[dict | None] = []  # per item, what --html shows of its scan
     drafts: list[dict] = []
     nothing_to_accept: list[str] = []
     for c in components:
+        detail = None
         item = {
             "host": c.host, "name": c.name, "kind": c.kind,
             "source": c.source, "scannable": c.scannable, "note": c.note,
@@ -1300,6 +1701,12 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
             try:
                 report, version, accepted = _scan_accepting(analyze, c.source, acc.entries, key,
                                                             c.version)
+                if version:
+                    item["version"] = version
+                if args.html is not None:
+                    from skilltotal.inventory_html import component_details
+
+                    detail = component_details(report)
                 verdict = report.get("verdict") or {}
                 item["verdict"] = verdict.get("level")
                 item["risk_level"] = report.get("risk_level")
@@ -1321,10 +1728,16 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
                     if not found:
                         nothing_to_accept.append(c.name)
             except CollectionError as exc:
-                item["error"] = str(exc)
+                item["error"] = network_failure(exc, c.source) or str(exc)
             except Exception as exc:  # noqa: BLE001 - one bad item must not abort the sweep
                 item["error"] = f"scan failed: {exc}"
         items.append(item)
+        details.append(detail)
+    malware = _known_malware(items, args)
+    for item in items:
+        if item.get("known_malware"):
+            item["verdict"], item["guard"] = "malicious", "block"
+            item["guard_reasons"] = [_malware_reason(item), *item.get("guard_reasons", [])]
     saved = _save_state(args.state, state) if args.state else True
     if acc.entries is not None:
         _warn_stale(acc, acc.entries.stale())
@@ -1335,11 +1748,104 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
         print(json.dumps(build_aibom(items), indent=2, ensure_ascii=False))
     elif args.json:
         print(render_inventory_json(items))
+    elif args.html is not None:
+        saved = _write_inventory_html(args, items, details, malware) and saved
     else:
         print(render_inventory_text(items))
+    if malware is not None:
+        print(malware.line(components=True), file=sys.stderr if args.sbom or args.json else None)
     if args.write_accept and not _write_accept(acc, drafts, nothing_to_accept):
         return EXIT_ERROR
     return EXIT_OK if saved else EXIT_ERROR
+
+
+def _html_problem(args: argparse.Namespace) -> str:
+    """Why `inventory --html FILE` cannot run, found before a scan that may take minutes; "" when
+    it can be tried."""
+    if args.json or args.sbom:
+        return "it is an output format of its own; drop --json and --sbom"
+    target = Path(args.html).expanduser()
+    if not args.html.strip() or target.is_dir():
+        return "name a file, not a folder"
+    if _is_link(target):
+        return "it is a symbolic link or junction; refusing to write through it"
+    if os.name == "nt" and _WINDOWS_DEVICE.match(target.name):
+        return "not a regular file"
+    others = (args.state, args.accept, args.write_accept)
+    if any(o and os.path.realpath(Path(o).expanduser()) == os.path.realpath(target)
+           for o in others):
+        return "the same file is named by --state, --accept or --write-accept"
+    return _output_problem(args.html)
+
+
+def _write_inventory_html(args: argparse.Namespace, items: list[dict],
+                          details: list[dict | None], malware) -> bool:
+    from skilltotal.inventory_html import render_inventory_html
+
+    # The options that shape the page, without the paths given to them.
+    command = ["skilltotal inventory --html FILE"]
+    command += [flag for flag, given in (
+        ("--no-scan", args.no_scan), ("--no-extensions", args.no_extensions),
+        ("--project DIR", args.project), ("--known-malware", args.known_malware),
+        ("--state FILE", args.state), ("--accept FILE", args.accept)) if given]
+    notes = ["Editor extensions were left out (--no-extensions)."] if args.no_extensions else []
+    if malware is not None:
+        notes.append(malware.line(components=True))
+    page = render_inventory_html(items, details, command=" ".join(command), home=_home(),
+                                 scanned=not args.no_scan, notes=notes)
+    try:
+        _write_file(str(Path(args.html).expanduser()), page)
+    except OSError as exc:
+        print(f"error: cannot write --html {_one_line(args.html)}: "
+              f"{_one_line(exc.strerror or str(exc))}", file=sys.stderr)
+        return False
+    print(f"Inventory of {len(items)} component(s) written to {_one_line(args.html)}",
+          file=sys.stderr)
+    return True
+
+
+def _known_malware(items: list[dict], args: argparse.Namespace):
+    """With --known-malware: mark each item whose exact release OSV lists as malicious
+    (``known_malware``: the ids) and return the lookup; None without the option. A package the
+    registry has already removed cannot be scanned any more, but its pinned version is still
+    looked up."""
+    if not args.known_malware:
+        return None
+    from skilltotal import osv_lookup
+
+    # Positions, not the items: an item may hold the redacted secrets of its config entry, and the
+    # lookup and what it prints are made of package names and versions alone.
+    by_package: dict[osv_lookup.Package, list[int]] = {}
+    unknown = 0
+    for at, item in enumerate(items):
+        package = osv_lookup.component_package(item.get("source"), item.get("version") or "")
+        if package is not None:
+            by_package.setdefault(package, []).append(at)
+        elif str(item.get("source") or "").startswith(("npm:", "pypi:")):
+            unknown += 1
+    found = osv_lookup.lookup_components(
+        set(by_package), Path(args.project or ".").expanduser().absolute(), osv_lookup.post,
+        _hook_cache_path().parent / "osv-cache.json", environ=os.environ, home=_home())
+    found.not_checked += unknown
+    for package, ids in found.known:
+        for at in by_package[package]:
+            items[at]["known_malware"] = ids
+    return found
+
+
+def _lookup_turned_off(args: argparse.Namespace) -> bool:
+    """--known-malware on a machine whose settings forbid the request: say so, never skip it."""
+    from skilltotal.osv_lookup import OSV_ENV, enabled
+
+    if args.known_malware and not enabled(os.environ):
+        print(f"error: --known-malware asks OSV, and {OSV_ENV} turns that off here",
+              file=sys.stderr)
+        return True
+    return False
+
+
+def _malware_reason(item: dict) -> str:
+    return f"OSV lists this exact release as malicious: {', '.join(item['known_malware'])}"
 
 
 def _discovered(discover, args: argparse.Namespace) -> list:
@@ -1595,6 +2101,11 @@ HOOK_FAILED = {
 # denies). Raise it, with the wrapper's PROTOCOL (a test keeps them equal), when the wrapper comes
 # to rely on something an older CLI does not do.
 HOOK_PROTOCOL = 2
+# The agents `skilltotal hook <agent>` answers besides Claude Code, and what sets them all up.
+HOOK_AGENTS = {"cursor": "Cursor", "windsurf": "Windsurf", "devin": "Devin", "codex": "Codex",
+               "gemini": "Gemini CLI", "copilot": "VS Code Copilot"}
+HOOK_INSTALLABLE = ("claude-code", *HOOK_AGENTS)
+HOOK_SETUP_COMMANDS = ("install", "uninstall", "status")
 # How to update the CLI, whichever way it was installed (the plugin's wrapper says the same).
 HOOK_UPDATE = "update the skilltotal CLI (pipx upgrade skilltotal or pip install -U skilltotal)"
 # Set by the plugin's wrapper: the answer starts with a line naming this CLI's version
@@ -1608,7 +2119,7 @@ command). Reads one hook event (JSON) on stdin, finds the packages the command w
 checks each one, and prints Claude Code's hook answer (JSON) on stdout, or nothing for a command
 that installs nothing:
 
-  deny     a package with malicious indicators
+  deny     a package with malicious indicators, or a lockfile version OSV lists as malicious
   ask      high or critical risk, or anything SkillTotal could not check (a custom registry or
            index, a name the shell fills in, a check that failed or ran out of time)
   no decision, with a console line
@@ -1625,6 +2136,11 @@ Environment:
                               separated: lockfile, local, script, partial, remote, container,
                               registry (a package from a configured registry or mirror)
   SKILLTOTAL_STRICT_PARTIAL   1: strict mode also denies a partly analyzed package
+  SKILLTOTAL_STRICT_OSV       1: strict mode also denies a lockfile lookup that did not cover
+                              everything
+  SKILLTOTAL_OSV              0/false/no/off turns off the lockfile lookup, which sends the names
+                              and exact versions of public-registry packages to OSV (api.osv.dev);
+                              --known-malware then stops with an error
   SKILLTOTAL_HOOK_BUDGET      seconds all checks of one command share (default 60, at most 100;
                               in strict mode 600, at most 840)
   SKILLTOTAL_WORKERS          processes one large check may use (1 turns it off)
@@ -1705,7 +2221,23 @@ def _hook_strict_partial(environ) -> bool:
     return environ.get(STRICT_PARTIAL_ENV, "").strip().lower() not in _OFF_WORDS
 
 
+def _hook_strict_osv(environ) -> bool:
+    """SKILLTOTAL_STRICT_OSV=1 (or true, yes, on): CI also denies an incomplete lockfile lookup.
+    A value that is neither on nor off turns it on: a typo must not loosen a gate."""
+    from skilltotal.agent_hook import STRICT_OSV_ENV
+
+    return environ.get(STRICT_OSV_ENV, "").strip().lower() not in _OFF_WORDS
+
+
+def _hook_failed(strict_by: str) -> dict:
+    return _hook_failed_strict(strict_by) if strict_by else HOOK_FAILED
+
+
 def _cmd_hook(args: argparse.Namespace) -> int:
+    if args.agent in HOOK_SETUP_COMMANDS:
+        return _cmd_hook_setup(args)
+    if args.agent != "claude-code":
+        return _cmd_hook_agent(args.agent, getattr(args, "fail_closed", False))
     if args.supervise or args.scan_into:  # one of the processes of a check the hook started
         from skilltotal import hook_scan
 
@@ -1718,10 +2250,18 @@ def _cmd_hook(args: argparse.Namespace) -> int:
               f"{args.protocol}; {HOOK_UPDATE}", file=sys.stderr)
         return EXIT_ERROR
     strict_by = _hook_strict(os.environ)
+    raw = None
+    if args.plugin is not None:
+        raw = _hook_stdin()
+        if not raw.strip():  # an earlier try of the script read the event and died
+            print("error: no hook event on stdin", file=sys.stderr)
+            return EXIT_ERROR
     try:
-        answer = _hook_answer(strict_by)
+        answer = _hook_answer(strict_by, raw)
     except Exception:  # noqa: BLE001 - a failure of ours asks (in CI denies), never passes silently
-        answer = _hook_failed_strict(strict_by) if strict_by else HOOK_FAILED
+        answer = _hook_failed(strict_by)
+    if raw is not None:
+        answer = _hook_behind_plugin(answer, raw, Path(args.plugin), strict_by)
     if os.environ.get(HOOK_VERSION_LINE_ENV):
         print(f"skilltotal {__version__}")
     if answer is not None:
@@ -1729,19 +2269,362 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _hook_answer(strict_by: str = "") -> dict | None:
-    from skilltotal.agent_hook import BUDGET_ENV, hook_response
+_PLUGIN_VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]{0,63}")
 
+
+def _hook_behind_plugin(answer: dict | None, raw: str, plugin: Path, strict_by: str) -> dict | None:
+    """The answer, with a line in front when this CLI is older than the plugin that asked: it
+    checks, but without what newer releases read. Its silence about a command that may install
+    something is then no verdict: said, and denied in CI strict mode. ``plugin/hooks/pretooluse.sh``
+    does the same in the shell, for the plugin whose script compares the versions itself."""
+    from skilltotal.agent_hook import strict_note
+    from skilltotal.hook_fast import cannot_install, shell_command
+
+    try:
+        manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text("utf-8"))
+        version = manifest["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return answer
+    if not isinstance(version, str) or not _PLUGIN_VERSION.fullmatch(version):
+        return answer
+    if _first_numbers(__version__) >= _first_numbers(version):
+        return answer
+    older = f"SkillTotal CLI {__version__} is older than the plugin {version}"
+    if answer is not None:
+        said = answer.get("systemMessage", "")
+        return {**answer, "systemMessage": f"{older}; {HOOK_UPDATE}. {said}".strip()}
+    command = shell_command("claude-code", _hook_event(raw))
+    if command is not None and cannot_install(command):
+        return None
+    if not strict_by:
+        return {"systemMessage": f"{older} and could not judge this command; {HOOK_UPDATE}."}
+    reason = (f"(CI rule) SkillTotal blocked this command: the skilltotal CLI {__version__} is "
+              f"older than the plugin {version}, so it could not be checked.")
+    return {
+        "systemMessage": f"{reason} To fix it, {HOOK_UPDATE}. {strict_note(strict_by)}",
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        },
+    }
+
+
+def _first_numbers(version: str) -> tuple[int, ...]:
+    """The first three numbers of a version, to compare two (0.9.0 < 0.10.0)."""
+    found = [int(n) for n in re.findall(r"[0-9]+", version)[:3]]
+    return tuple(found + [0] * (3 - len(found)))
+
+
+def _cmd_hook_setup(args: argparse.Namespace) -> int:
+    """`hook install`, `hook uninstall` and `hook status`: the agents' configs, nothing else."""
+    from skilltotal import hook_setup
+    from skilltotal.inventory import _claude_dir
+
+    home = _home()
+    if home is None:
+        print("error: the home folder is not known", file=sys.stderr)
+        return EXIT_ERROR
+    project = Path.cwd()
+    claude_dir = _claude_dir(home, os.environ)
+    if args.agent == "status":
+        rows = hook_setup.status(home, project, os.environ, __version__, claude_dir)
+        if args.json:
+            print(json.dumps(rows, indent=2))
+            return EXIT_OK
+        for row in rows:
+            state = ("protected" if row["protected"] else
+                     "not protected" if row["found"] else "not found")
+            print(f"{row['label']}: {state} ({row['tier']})")
+            for where in row["where"]:
+                print(f"  {_one_line(where)}")
+            if row["problem"]:
+                print(f"  problem: {_one_line(row['problem'])}")
+            if row["where"] and (item := f"hook {row['agent']}") in DEPRECATED:
+                print(f"  {notice(item)}")
+        return EXIT_OK
+    failed = False
+    if args.target in ("all", "claude-code") and args.agent == "install":
+        print(f"{hook_setup.PLUGIN_ADVICE} ({hook_setup.tier('claude-code')})")
+    agents = [] if args.target == "claude-code" else hook_setup.selected(args.target, home)
+    if not agents and args.target == "all":
+        print("No other agent found on this machine: nothing to change.")
+    for agent in agents:
+        path = hook_setup.config_path(agent, args.scope, home, project, os.environ)
+        if args.agent == "install":
+            print(f"{agent.label}: {hook_setup.tier(agent.name)}")
+        try:
+            if args.agent == "install":
+                command = hook_setup.hook_command(agent, args.scope)
+                change = hook_setup.install(agent, path, args.scope, command, dry_run=args.dry_run)
+            else:
+                change = hook_setup.uninstall(agent, path, args.scope, dry_run=args.dry_run)
+        except (hook_setup.SetupError, OSError) as exc:
+            print(f"{agent.label}: not changed: {_one_line(str(exc))}", file=sys.stderr)
+            failed = True
+            continue
+        would = "would be " if args.dry_run and change.diff else ""
+        print(f"{agent.label}: {would}{change.action}: {_one_line(change.path)}")
+        if change.diff:
+            if args.dry_run:
+                print(change.diff, end="")
+        if change.note:
+            print(f"  {change.note}")
+    return EXIT_ERROR if failed else EXIT_OK
+
+
+def _watch_state_path() -> Path:
+    return _hook_cache_path().parent / "watch-state.json"
+
+
+def _watch_session(project: str | None) -> tuple[str, str]:
+    """(for the agent, for the person) from what the sentinel found last, at once, and a sweep of
+    what changed started in the background: a session must not wait for it, and its result is
+    read at the next start. In CI there is no next start, and nobody to read it."""
+    from skilltotal.drift import StateError, load_state
+    from skilltotal.sentinel import session_message
+
+    try:
+        state = load_state(_watch_state_path().read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, StateError):
+        state = {}
+    if not _hook_strict(os.environ):
+        _start_watch(project)
+    return session_message(state, project)
+
+
+def _start_watch(project: str | None) -> None:
+    """Start `skilltotal watch` detached: it outlives the hook and holds none of its handles. One
+    worker: it shares the machine with the session that started it."""
+    from skilltotal import hook_scan
+
+    folder = _hook_cache_path().parent
+    argv = [hook_scan._interpreter()[0], *(["-P"] if sys.version_info >= (3, 11) else []),
+            "-m", "skilltotal", "watch", "--quiet"]
+    if project:
+        argv += ["--project", project]
+    env = {**os.environ, **hook_scan._interpreter()[1], "PYTHONIOENCODING": "utf-8"}
+    env.setdefault("SKILLTOTAL_WORKERS", "1")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        hook_scan._spawn(argv, cwd=str(folder), env=env, **hook_scan.detached())
+    except OSError:
+        pass  # the next session tries again; `hook status` shows what is installed
+
+
+def _watch_session_hook() -> int:
+    """`watch --session`, as the Claude Code plugin's SessionStart and ConfigChange hooks run it:
+    only a session's start can take context."""
+    event = _hook_event(_hook_stdin()) or {}
+    cwd = event.get("cwd")
+    context, line = _watch_session(cwd if isinstance(cwd, str) and cwd else None)
+    if context and event.get("hook_event_name") == "SessionStart":
+        print(json.dumps({"systemMessage": line, "hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context}}))
+    return EXIT_OK
+
+
+# How long one background sweep may run; what it did not reach, the next one does.
+WATCH_BACKGROUND_BUDGET_S = 20 * 60
+
+
+def _watch_components(discover, args: argparse.Namespace) -> list:
+    """What is installed. A package whose installer reads another registry stays unscanned: the
+    sentinel runs on its own, and must not take a company's package name to the public registry."""
+    from dataclasses import replace
+
+    from skilltotal.agent_hook import Install, _registry_from_config
+
+    components = _discovered(discover, args)
+    out = []
+    for component in components:
+        source = component.source or ""
+        if source.startswith(("npm:", "pypi:")):
+            found = _registry_from_config([Install(source)], args.project, os.environ, _home())
+            if found and found[0].source is None:
+                component = replace(component, source=None, scannable=False,
+                                    note="comes from a custom registry; not scanned")
+        out.append(component)
+    return out
+
+
+def _cmd_watch(args: argparse.Namespace) -> int:
+    """Scan what changed among the installed components: exit 2 while any of them blocks, else 1
+    when a scan failed, else 0."""
+    from skilltotal import engine
+    from skilltotal.hook_scan import file_lock
+    from skilltotal.inventory import _claude_dir, discover
+    from skilltotal.report import one_line
+    from skilltotal.sentinel import (
+        SettingsError,
+        disable_plugin,
+        disable_targets,
+        flagged,
+        key_of,
+        sweep,
+    )
+
+    if args.known_malware:
+        _warn_deprecated("watch --known-malware")
+    if args.session:
+        return _watch_session_hook()
+    if _project_missing(args.project):
+        return EXIT_ERROR
+    state_path = Path(args.state).expanduser() if args.state else _watch_state_path()
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = file_lock(state_path.with_name(state_path.name + ".lock"), wait_s=0)
+        lock.__enter__()
+    except (TimeoutError, OSError):
+        if not args.quiet:
+            print("Another `skilltotal watch` is running.")
+        return EXIT_OK
+    try:
+        state = _open_state(str(state_path))
+        acc = _open_accept(args) if state is not None else None
+        if state is None or acc is None:
+            return EXIT_ERROR
+
+        def scan(component):
+            report, version, accepted = _scan_accepting(
+                engine.analyze, str(component.source), acc.entries, key_of(component),
+                component.version)
+            return report, version, set(accepted.risk_fingerprints) if accepted else set()
+
+        def decide(report, component, drift):
+            decision = evaluate_installed(report, component.kind, args.block_on, drift)
+            return not decision.allow, decision.reasons
+
+        def release(source):
+            found = _hook_lookup(source, 5.0)
+            return found.source if found else None
+
+        project = str(Path(args.project).expanduser()) if args.project else None
+        outcome = sweep(
+            _watch_components(discover, args), state, scan, decide, ruleset=RULESET_VERSION,
+            project=project, release=release, save=lambda: _save_state(str(state_path), state),
+            budget_s=WATCH_BACKGROUND_BUDGET_S if args.quiet else None)
+        if not _save_state(str(state_path), state):
+            return EXIT_ERROR
+        bad = flagged(state, project)
+        turned_off: list[str] = []
+        if args.disable:
+            settings = _claude_dir(_home() or Path.home(), os.environ) / "settings.json"
+            for plugin in disable_targets(state):
+                try:
+                    if disable_plugin(settings, plugin):
+                        turned_off.append(plugin)
+                except (SettingsError, OSError) as exc:
+                    print(f"error: {_one_line(str(exc))}", file=sys.stderr)
+    finally:
+        lock.__exit__(None, None, None)
+    if args.json:
+        print(json.dumps({
+            "components": outcome.total, "scanned": outcome.scanned, "drifted": outcome.drifted,
+            "flagged": bad, "disabled": turned_off,
+            "errors": [{"name": name, "why": why} for name, why in outcome.errors]}, indent=2))
+    else:
+        for entry in bad:
+            print(f"SKILLTOTAL ALERT: {one_line(str(entry.get('name')))} "
+                  f"({one_line(str(entry.get('kind')))}) is flagged.")
+            for reason in entry.get("reasons") or []:
+                print(f"      - {one_line(str(reason))}")
+        for plugin in turned_off:
+            print(f"Turned {one_line(plugin)} off in Claude Code's settings.")
+        for name, why in outcome.errors:
+            print(f"Could not scan {one_line(name)}: {one_line(why)}",
+                  file=sys.stderr if args.quiet else None)
+        if bad or not args.quiet:
+            print(f"{outcome.total} component(s), {len(outcome.scanned)} scanned, "
+                  f"{len(bad)} flagged"
+                  + (", the rest next run." if outcome.stopped else "."))
+    if bad:
+        return EXIT_FAIL_ON_HIGH
+    return EXIT_ERROR if outcome.errors else EXIT_OK
+
+
+def _hook_stdin() -> str:
     if hasattr(sys.stdin, "reconfigure"):  # Windows consoles default to a legacy codepage
         sys.stdin.reconfigure(encoding="utf-8")
         sys.stdout.reconfigure(encoding="utf-8")
-    raw = sys.stdin.read()
+    return sys.stdin.read()
+
+
+def _cmd_hook_agent(agent: str, fail_closed: bool = False) -> int:
+    """One hook event of an agent other than Claude Code: the same decision in its format. A
+    failure of ours is the same too: what is asked (for an agent with no way to ask, refused with
+    how to go ahead), denied in CI strict mode; text that is no event stays out of the way outside
+    CI. The session event of an agent that has one starts the sentinel (see skilltotal.sentinel)."""
+    from skilltotal.agent_adapters import ADAPTERS, MCP, SESSION, SHELL, Cursor, Request, first_call
+
+    adapter = Cursor(fail_closed=True) if fail_closed and agent == "cursor" else ADAPTERS[agent]
+    strict_by = _hook_strict(os.environ)
+    request = Request()
+    try:
+        event = _hook_event(_hook_stdin())
+        if event is None:
+            answer = _hook_failed_strict(strict_by) if strict_by else None
+        else:
+            request = adapter.read(event)
+            if request.kind == SESSION:
+                return _print_reply(adapter.session(*_watch_session(request.cwd)))
+            if request.kind == SHELL:
+                answer = _hook_decide(request.event(), strict_by)
+            elif request.kind == MCP:
+                answer = first_call(agent, _with_server_command(agent, request),
+                                    _hook_cache_path().parent / "hook-mcp-seen.json",
+                                    lambda shell_event: _hook_decide(shell_event, strict_by))
+            else:
+                answer = None
+    except Exception:  # noqa: BLE001 - a failure of ours never passes silently
+        answer = _hook_failed(strict_by)
+    return _print_reply(adapter.render(answer, request))
+
+
+def _hook_event(raw: str) -> dict | None:
+    """The event on stdin, or None when the text is no event."""
+    try:
+        event = json.loads(raw or "{}")
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def _with_server_command(agent: str, request):
+    """Windsurf's event names only the server: its command comes from the config."""
+    from dataclasses import replace
+
+    from skilltotal.agent_adapters import windsurf_server_command
+
+    if agent == "windsurf" and not request.command:
+        return replace(request, command=windsurf_server_command(request.server, _home()))
+    return request
+
+
+def _print_reply(reply) -> int:
+    if reply.stdout:
+        print(reply.stdout)
+    if reply.stderr:
+        print(reply.stderr, file=sys.stderr)
+    return reply.code
+
+
+def _hook_answer(strict_by: str = "", raw: str | None = None) -> dict | None:
+    if raw is None:
+        raw = _hook_stdin()
     try:
         event = json.loads(raw or "{}")
     except json.JSONDecodeError:
         # Not a hook event at all: stay out of the agent's way, except in CI, where a command the
         # hook could not read must not pass.
         return _hook_failed_strict(strict_by) if strict_by else None
+    return _hook_decide(event, strict_by)
+
+
+def _hook_decide(event, strict_by: str = "") -> dict | None:
+    """The decision on one event in Claude Code's form, which every agent's adapter starts from."""
+    from skilltotal.agent_hook import BUDGET_ENV, hook_response
+
     # In CI nobody can answer a question, so a check the hook stopped waiting for is a denial:
     # there the hook waits for the full check of all but the largest packages instead.
     default, ceiling = ((HOOK_STRICT_BUDGET_S, HOOK_STRICT_MAX_BUDGET_S) if strict_by
@@ -1753,15 +2636,31 @@ def _hook_answer(strict_by: str = "") -> dict | None:
     # Claude Code lets a command through when its hook outlives the hook's timeout (900 s in the
     # plugin's hooks.json), so a budget past it would turn every slow check into a silent pass.
     budget = max(1.0, min(budget, ceiling))
-    answer = hook_response(event, scan=_hook_scan_cached, budget_s=budget,
+    config_notes: list[str] = []
+    scan = functools.partial(_hook_scan_aged, notes=config_notes)
+    answer = hook_response(event, scan=scan, budget_s=budget,
                            strict=bool(strict_by), strict_by=strict_by,
                            allow_unchecked=_hook_allowed_unchecked(os.environ),
                            deny_partial=_hook_strict_partial(os.environ),
-                           environ=os.environ, home=_home())
+                           environ=os.environ, home=_home(), osv=_hook_osv(),
+                           deny_osv_gap=_hook_strict_osv(os.environ))
     note = _hook_settings_note(os.environ, ceiling)
+    if config_notes:  # the same for every package of the command
+        note = f"{_diagnostic(config_notes[0])}. {note}".strip()
     if answer is not None and note:
         answer["systemMessage"] = f"{answer.get('systemMessage', '')} {note}".strip()
     return answer
+
+
+def _hook_osv():
+    """The lockfile lookup, unless SKILLTOTAL_OSV turns it off. Only the hook has one."""
+    from skilltotal import osv_lookup
+
+    if not osv_lookup.enabled(os.environ):
+        return None
+    cache = _hook_cache_path().parent / "osv-cache.json"
+    return lambda files, cwd, command: osv_lookup.lookup(
+        files, cwd, osv_lookup.post, cache, environ=os.environ, home=_home(), command=command)
 
 
 def _home() -> Path | None:
@@ -1788,7 +2687,13 @@ def _hook_settings_note(environ, ceiling: float) -> str:
     word = environ.get(STRICT_PARTIAL_ENV, "").strip().lower()
     if word not in _OFF_WORDS | {"1", "true", "yes", "on"}:
         notes.append(f"{STRICT_PARTIAL_ENV} is {word!r}, read as on; use 1 or 0.")
-    named = {p.strip().lower() for p in environ.get(ALLOW_UNCHECKED_ENV, "").split(",")} - {""}
+    word = environ.get("SKILLTOTAL_STRICT_OSV", "").strip().lower()
+    if word not in _OFF_WORDS | {"1", "true", "yes", "on"}:
+        notes.append(f"SKILLTOTAL_STRICT_OSV is {word!r}, read as on; use 1 or 0.")
+    word = environ.get("SKILLTOTAL_OSV", "").strip().lower()
+    if word not in _OFF_WORDS | {"1", "true", "yes", "on"}:
+        notes.append(f"SKILLTOTAL_OSV is {word!r}, read as on; use 1 or 0.")
+    named ={p.strip().lower() for p in environ.get(ALLOW_UNCHECKED_ENV, "").split(",")} - {""}
     unknown = sorted(named - set(UNCHECKED_KINDS))
     if unknown:
         notes.append(f"{ALLOW_UNCHECKED_ENV} names unknown kind(s) {', '.join(unknown)}; the "
@@ -1831,7 +2736,79 @@ def _hook_cache_path() -> Path:
     return cache_file()
 
 
-def _hook_scan_cached(source: str, timeout: float, mirror: bool = False) -> dict:
+def _hook_scan_aged(source: str, timeout: float, mirror: bool = False,
+                    notes: list[str] | None = None, **part) -> dict:
+    """``_hook_scan_cached``, held to the minimum release age in the person's own config. Read
+    here, so a command that installs nothing costs no look at the file. A limit that cannot be
+    read holds every release back: it was set, so passing them would turn it off. ``notes`` gets
+    what the person should know of that file (``user_min_age``)."""
+    from skilltotal.config import ConfigError, user_min_age
+
+    try:
+        limit = user_min_age(notes)
+    except ConfigError:
+        return {**_hook_scan_cached(source, timeout, mirror, **part),
+                "release_age": "your minimum release age was not applied, because "
+                               "~/.skilltotal.toml has an error (`skilltotal guard` names it)"}
+    if limit:
+        part["min_age"] = limit
+    return _hook_scan_cached(source, timeout, mirror, **part)
+
+
+def _hook_age_gate(limit: timedelta, source: str, release, mirror: bool, deadline: float):
+    """A function that adds ``release_age`` to the report of a release the limit holds back.
+
+    The age is judged for this answer and never kept: a release grows older while its verdict is
+    cached. What is kept is npm's date of one exact version, which never changes and otherwise
+    costs a document of up to tens of megabytes on every command. The other registries cost one
+    small request at most, and a file or a platform build can be added to their releases later, so
+    a kept date could hide a new one."""
+    from skilltotal.collector import classify_source
+    from skilltotal.release_age import NO_REGISTRY, NO_RELEASE, judge
+
+    if release is None:
+        why = NO_REGISTRY if classify_source(source) in ("git", "local") else NO_RELEASE
+        return lambda report: _held(report, judge(limit, "", None, why=why))
+    options: dict = {"timeout": max(1.0, deadline - time.monotonic())}
+    if not mirror and _hook_mirror_set():
+        options["use_mirror"] = False
+    if release.published is None and release.source.startswith("npm:"):
+        path = _hook_cache_path().parent / "release-dates.json"
+        key = release.source + (f" via {_hook_mirror_base(source)}" if mirror else "")
+        entry = _hook_cache_read(path).get(key)
+        if (isinstance(entry, dict) and _fresh(entry, time.time(), _hook_cache_ttl(key))
+                and isinstance(entry.get("published"), str)
+                and judge(limit, "", [entry["published"]]).published):
+            release = release._replace(published=(entry["published"],))
+        options["keep"] = functools.partial(_hook_keep_date, path, key, deadline)
+    dates = _ask_dates(release, **options)
+
+    def gate(report: dict) -> dict:
+        found, why = dates(deadline - time.monotonic())
+        return _held(report, judge(limit, release.version, found, why=why))
+
+    return gate
+
+
+def _hook_keep_date(path: Path, key: str, deadline: float, dates: tuple[str, ...]) -> None:
+    """Keeps npm's date of one release the way a verdict is kept. A date that gives no age (none, in
+    the future) is asked for again: the registry may correct it."""
+    from datetime import timedelta
+
+    from skilltotal.release_age import judge
+
+    if judge(timedelta(0), "", dates).published:
+        entry = {"at": time.time(), "ttl": _hook_cache_ttl(key), "published": dates[0]}
+        _hook_cache_store(path, key, entry, min(deadline, time.monotonic() + 2.0))
+
+
+def _held(report: dict, age: ReleaseAge) -> dict:
+    return report if age.allow else {**report, "release_age": age.describe()}
+
+
+def _hook_scan_cached(source: str, timeout: float, mirror: bool = False, *,
+                      skills: tuple[str, ...] = (), marketplace: bool = False,
+                      min_age: timedelta | None = None) -> dict:
     """``_hook_scan``, reusing a verdict. Agents run the same ``npx tsc`` again and again, and each
     must not cost a scan.
 
@@ -1845,6 +2822,13 @@ def _hook_scan_cached(source: str, timeout: float, mirror: bool = False) -> dict
     the public registry's, under the mirror's URL. Without it the public registry is read, even
     when a mirror is configured.
 
+    ``skills`` (the skills ``npx skills add --skill`` copies) and ``marketplace`` (the catalogue
+    ``claude plugin marketplace add`` adds, with the plugin folders it lists) narrow the check to
+    that part of a repository (``hook_scan.selected_paths``, ``hook_scan.marketplace_paths``);
+    the verdict is kept apart from the whole repository's.
+
+    ``min_age`` adds ``release_age`` to the report of a release it holds back (``_hook_age_gate``).
+
     One artifact is checked once at a time: while a check of it runs, the answer says so instead
     of starting another. A check that outlasts the wait goes on in the background and keeps its
     verdict itself (``_hook_hand_over``), and the same command run again is answered from it.
@@ -1857,16 +2841,24 @@ def _hook_scan_cached(source: str, timeout: float, mirror: bool = False) -> dict
     # waits past the budget and a short grace.
     hard = started + timeout + GRACE_S
     release = _hook_lookup(source, max(1.0, min(5.0, timeout / 2)), mirror)
+    gate = _hook_age_gate(min_age, source, release, mirror, hard) if min_age else None
     key = release.key if release else source
     if mirror:
         key = f"{key} via {_hook_mirror_base(source)}"
+    part: dict = {}
+    if skills:
+        part["skills"] = skills
+        key = f"{key} skills {','.join(sorted({name.lower() for name in skills}))}"
+    if marketplace:
+        part["marketplace"] = True
+        key = f"{key} marketplace"
     target = release.source if release else source
     ttl = _hook_cache_ttl(key)
     path = _hook_cache_path()
     now = time.time()
     hit = _hook_cache_read(path).get(key)
     if _usable(hit) and _fresh(hit, now, ttl):
-        return hit["report"]
+        return gate(hit["report"]) if gate else hit["report"]
     # What the verdict is kept under, and for which file: everything that keeps it needs to know.
     job = {"key": key, "ttl": ttl, "artifact": release.artifact if release else "", "at": now,
            "engine": __version__, "ruleset": RULESET_VERSION}
@@ -1879,8 +2871,9 @@ def _hook_scan_cached(source: str, timeout: float, mirror: bool = False) -> dict
     # no marker to track it by, it never runs on alone.
     check = {**job, "token": marker.token} if marker is not None else None
     try:
-        report = (_hook_scan(target, timeout - (time.monotonic() - started), check, mirror=True)
-                  if mirror else _hook_scan(target, timeout - (time.monotonic() - started), check))
+        options: dict = {"mirror": True} if mirror else {}
+        options.update(part)
+        report = _hook_scan(target, timeout - (time.monotonic() - started), check, **options)
     except ScanContinues as late:
         try:
             # Raises unless the check ended in the meantime.
@@ -1898,7 +2891,8 @@ def _hook_scan_cached(source: str, timeout: float, mirror: bool = False) -> dict
         pending.release(marker)
         raise  # a failed or late scan: nothing is cached
     pending.release(marker)
-    return _hook_remember(job, report, deadline=hard)
+    kept = _hook_remember(job, report, deadline=hard)
+    return gate(kept) if gate else kept
 
 
 def _hook_mirror_base(source: str) -> str:
@@ -1992,7 +2986,7 @@ def _hook_cache_read(path: Path) -> dict:
     """The verdict cache; a missing or corrupt file is an empty one."""
     try:
         cache = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return cache if isinstance(cache, dict) else {}
 
@@ -2045,6 +3039,15 @@ def _hook_remember(job: dict, report: dict, deadline: float | None = None) -> di
             ],
         },
     }
+    if isinstance(report.get("selected"), list):
+        # The part of a repository the check read (hook_scan.scan_into), for the line.
+        entry["report"]["selected"] = [p for p in report["selected"] if isinstance(p, str)]
+    if isinstance(report.get("plugin_folders"), dict):
+        # A marketplace's plugin folders by name, to name a malicious one.
+        entry["report"]["plugin_folders"] = report["plugin_folders"]
+    if isinstance(report.get("submodules"), list):
+        # The submodules inside what installs, which the scan never fetches.
+        entry["report"]["submodules"] = [u for u in report["submodules"] if isinstance(u, str)]
     scanned = str((report.get("component") or {}).get("download_url") or "").rsplit("/", 1)[-1]
     if job["artifact"] and scanned != job["artifact"]:
         # A file was added to the release between the lookup and the scan: the verdict is good
@@ -2117,12 +3120,13 @@ def _number(value: object) -> float:
     """A cache timestamp or TTL as a float; anything malformed counts as 0 (expired)."""
     try:
         return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
 
 
 def _hook_scan(source: str, timeout: float, job: dict | None = None, *,
-               mirror: bool = False) -> dict:
+               mirror: bool = False, skills: tuple[str, ...] = (),
+               marketplace: bool = False) -> dict:
     """Scan ``source`` in processes of its own and wait up to ``timeout`` seconds for the report.
 
     The scan outlives the wait: past it, this raises ``ScanContinues`` (a TimeoutError) with the
@@ -2130,12 +3134,17 @@ def _hook_scan(source: str, timeout: float, job: dict | None = None, *,
     under, and the check's marker token) lets the check keep its verdict even if this hook goes
     away. The check runs in an empty directory with a temp directory of its own, never in the
     agent's project (see ``RunningScan.start``). Only a ``mirror`` check gets the registry mirror
-    settings and token.
+    settings and token. ``skills`` and ``marketplace`` narrow it to part of a repository.
     """
     from skilltotal.hook_scan import GRACE_S, RunningScan
 
     deadline = time.monotonic() + timeout + GRACE_S
-    return RunningScan.start(source, job, deadline, mirror=mirror).wait(timeout)
+    part: dict = {}
+    if skills:
+        part["skills"] = skills
+    if marketplace:
+        part["marketplace"] = True
+    return RunningScan.start(source, job, deadline, mirror=mirror, **part).wait(timeout)
 
 
 def _cmd_rules(args: argparse.Namespace) -> int:
@@ -2150,6 +3159,15 @@ def _cmd_rules(args: argparse.Namespace) -> int:
             print(render_rules_text(rules))
         return EXIT_OK
     return EXIT_ERROR
+
+
+def _age_arg(text: str) -> timedelta:
+    from skilltotal.release_age import parse_age
+
+    try:
+        return parse_age(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def _score_arg(text: str) -> int:
@@ -2192,6 +3210,16 @@ def _diagnostic(text: str) -> str:
     from skilltotal.report import _terminal_safe
 
     return _terminal_safe(text)
+
+
+def _fetch_error(exc: Exception, source: str) -> str:
+    """A CollectionError as the CLI prints it."""
+    from skilltotal.collector import network_failure
+
+    plain = network_failure(exc, source)
+    if plain is None:
+        return _diagnostic(str(exc))
+    return f"{_one_line(plain)} A local folder, archive or file is scanned without a network."
 
 
 # A quote inside one argument, then the end of it or what reads as a flag: on Windows, `\"` in a

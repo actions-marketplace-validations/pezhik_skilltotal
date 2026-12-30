@@ -7,6 +7,8 @@ const {
   isAvailable,
   helpText,
   noCurrentDirectoryLookup,
+  noNodeModulesBin,
+  noPythonPath,
   resolveCommand,
   versionWarning,
 } = require("../lib/runner");
@@ -15,6 +17,9 @@ const { version } = require("../package.json");
 // Before anything is started: on Windows a program in the current directory (often the repository
 // being scanned) must never stand in for uvx, pipx or Python, here or in what the engine starts.
 noCurrentDirectoryLookup();
+noNodeModulesBin();
+// Nor a Python module in it for the engine or for Python's own library.
+noPythonPath();
 
 const runner = choose(version, isAvailable);
 if (!runner) {
@@ -25,7 +30,7 @@ if (!runner) {
 process.stderr.write(versionWarning(version, runner));
 
 // stdio is inherited untouched, so `npx -y skilltotal mcp` speaks MCP over this process's
-// stdin/stdout and the exit code (e.g. --fail-on-high in CI) passes through.
+// stdin/stdout and the exit code (e.g. --fail-on high in CI) passes through.
 // Never the bare name: the shell would look it up itself, current directory included.
 const program = resolveCommand(runner.cmd);
 if (!program) {

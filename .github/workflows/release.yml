@@ -70,12 +70,25 @@ jobs:
           exit 1
 
   # Tests run with the dev dependencies in their own job; the build job below installs nothing but
-  # hash-pinned build tools, so a compromised dev or test dependency cannot touch dist/.
+  # hash-pinned build tools, so a compromised dev or test dependency cannot touch dist/. The two run
+  # side by side; publish needs both, and tests/test_release_workflow.py holds it to that.
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Require the tagged commit to be on main
+        # A tag on a commit that never reached main (a pull request's, an rc branch's) is not a
+        # release, even when CI passed on it. The checkout holds one commit; main comes with its
+        # history, down to that commit when main contains it.
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tagged commit $GITHUB_SHA is not on main"
+            exit 1
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Verify the tag matches the package version
@@ -85,18 +98,19 @@ jobs:
           test "$PKG" = "$TAG" || { echo "tag $TAG != version $PKG"; exit 1; }
       - name: Run tests before releasing
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install --require-hashes -r .github/requirements/ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
           ruff check .
-          pytest
+          pytest -n auto
           bandit -r skilltotal
 
   build:
-    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install the hash-pinned build tools
@@ -115,7 +129,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -124,7 +140,7 @@ jobs:
           path: dist/
       - name: Check artifacts
         run: |
-          python -m pip install twine
+          python -m pip install --require-hashes -r .github/requirements/ci.txt
           twine check dist/*
           # The test suite stays in the repository (MANIFEST.in prunes it from the sdist).
           if tar -tzf dist/*.tar.gz | grep -q '^[^/]*/tests/'; then echo "the sdist ships tests/"; exit 1; fi
@@ -136,15 +152,18 @@ jobs:
           git ls-files 'skilltotal/*.py' 'skilltotal/**/*.py' | sort -u > tracked.txt
           diff -u tracked.txt wheel.txt || { echo "::error::wheel files differ from git (+ = only in the wheel)"; exit 1; }
 
-  # The exact files publish uploads, installed into a fresh virtual environment on each OS, on the
-  # oldest and the newest supported Python, from the wheel and from the sdist, and driven by the
-  # customer journeys through the installed console script (tests/journeys/conftest.py).
+  # The exact files publish uploads, installed into a fresh virtual environment on Linux and
+  # Windows, on the oldest and the newest supported Python, from the wheel and from the sdist, and
+  # driven by the customer journeys through the installed console script
+  # (tests/journeys/conftest.py). macOS has no job here: its
+  # runners were short often enough to hold releases for hours after the tag was out (2026-12-22),
+  # and the release gate has already run the CI journeys on macOS, from a wheel, on this commit.
   smoke:
     needs: [build, check]
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.14"]
         dist: [wheel, sdist]
     runs-on: ${{ matrix.os }}
@@ -153,7 +172,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -169,7 +190,6 @@ jobs:
           VENV="$RUNNER_TEMP/smoke-venv"
           python -m venv "$VENV"
           if [ "$RUNNER_OS" = "Windows" ]; then BIN="$VENV/Scripts"; else BIN="$VENV/bin"; fi
-          "$BIN/python" -m pip install --upgrade pip
           "$BIN/python" -m pip install "$ARTIFACT"
           # Run outside the checkout, so the installed package answers, not ./skilltotal.
           INSTALLED=$(cd "$RUNNER_TEMP" && "$BIN/skilltotal" --version | tr -d '\r')
@@ -178,13 +198,13 @@ jobs:
           echo "SKILLTOTAL_JOURNEY_CLI=$BIN/skilltotal" >> "$GITHUB_ENV"
       - name: Journeys against the installed CLI
         run: |
-          python -m pip install pytest
+          python -m pip install --require-hashes -r .github/requirements/journeys.txt
           git config --global user.email ci@example.invalid
           git config --global user.name ci
           python -m pytest tests/journeys -rs
 
   publish:
-    needs: [ci-passed, build, check, smoke]
+    needs: [ci-passed, test, build, check, smoke]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -195,7 +215,7 @@ jobs:
           name: dist
           path: dist/
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   # The npm runner (npm/), published with npm Trusted Publishing (OIDC, no stored token) after
   # PyPI has the same version, because it runs `skilltotal==<version>` from PyPI. Off until the
@@ -211,7 +231,9 @@ jobs:
       id-token: write  # OIDC for npm Trusted Publishing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -234,6 +256,8 @@ jobs:
       contents: write  # create the release for this tag
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Create GitHub Release from the CHANGELOG section
         env:
           GH_TOKEN: ${{ github.token }}

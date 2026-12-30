@@ -16,7 +16,9 @@ painted as an exfiltration path.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
+from skilltotal.concat_normalize import bound_strings
 from skilltotal.file_index import FileIndex, IndexedFile
 from skilltotal.models import (
     Capability,
@@ -53,6 +55,8 @@ INSTALL_DROPPER_FINDING_ID = "ST-INSTALL-DROPPER"
 POSTEX_CHAIN_FINDING_ID = "ST-POSTEX-CHAIN"
 # Rule id -> the post-exploitation tactic it is a step of, declared on each RuleSpec.
 _TACTIC_BY_ID = {r.id: r.tactic for r in all_rules() if r.tactic}
+# The rules whose findings are steps of ST-POSTEX-CHAIN.
+TACTIC_RULE_IDS = frozenset(_TACTIC_BY_ID)
 # A chain needs a way in or a call home; persistence and evasion only support one.
 _POSTEX_ENTRY_TACTICS = frozenset({TACTIC_REMOTE_ACCESS, TACTIC_COMMAND_AND_CONTROL})
 _INSTALL_HOOK_IDS = frozenset(
@@ -101,6 +105,7 @@ _CREDENTIAL_DOMAINS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)~/\.ssh|\bid_rsa\b|" + _SEGMENT.format(r"\.ssh")), "ssh"),
     (re.compile(r"(?i)" + _SEGMENT.format(r"\.npmrc")), "npm"),
     (re.compile(r"(?i)" + _SEGMENT.format(r"\.pypirc")), "pypi"),
+    (re.compile(r"(?i)\.codex/auth\.json"), "codex"),
 )
 
 # Known official SDK / client packages mapped to the credential domain(s) they exist to use.
@@ -136,6 +141,8 @@ _SDK_PROVIDER_DOMAINS: dict[str, frozenset[str]] = {
     "azure-cli": frozenset({"azure"}), "azure-cli-core": frozenset({"azure"}),
     "azure-cli-telemetry": frozenset({"azure"}), "azure-identity": frozenset({"azure"}),
     "azure-common": frozenset({"azure"}),
+    # Pydantic AI's OpenAI Codex provider signs in with the login the Codex CLI keeps.
+    "pydantic-ai-slim": frozenset({"codex"}),
     # Package-index clients and upload tools read the index's upload configuration, ~/.pypirc:
     # twine and distlib (its PyPIRCFile), pip and pipenv (both ship distlib vendored), setuptools'
     # bundled distutils upload command, flit and pdm (publish).
@@ -332,16 +339,38 @@ def _path_access(f: IndexedFile, access: re.Pattern[str]) -> dict[str, int]:
 def _launch_of(f: IndexedFile, target: str) -> int | None:
     """Offset of a call in ``f`` that starts the file ``target`` by its name, or None."""
     name = re.compile(r"(?:^|[\s/\\])" + re.escape(target.rsplit("/", 1)[-1]) + r"(?:$|\s)")
-    text = f.text
-    for m in _LAUNCH.finditer(text):
-        first, _last = f.line_bounds(m.start(), m.end())
-        if _COMMENT_LINE.match(text[first : m.start()] + " "):
-            continue
-        arguments = _call_arguments(
-            text, m.end() - 1, _line_end_after(text, m.start(), _LAUNCH_ARG_LINES)
-        )
-        if any(name.search(lit.group("s")) for lit in _STRING_LITERAL.finditer(arguments)):
-            return m.start()
+    # As written, then with spliced and once-named strings written out
+    # (`"colle" + "ct.py"`, `const s = "collect.py"; spawn("python3", [s])`).
+    views: list[tuple[str, Sequence[int] | None]] = [(f.text, None)]
+    folded = f.concat_folded_or_none()
+    if folded is not None:
+        views.append(folded)
+    for text, origin in views:
+        for m in _LAUNCH.finditer(text):
+            first = text.rfind("\n", 0, m.start()) + 1
+            if _COMMENT_LINE.match(text[first : m.start()] + " "):
+                continue
+            arguments = _call_arguments(
+                text, m.end() - 1, _line_end_after(text, m.start(), _LAUNCH_ARG_LINES)
+            )
+            if any(name.search(lit.group("s")) for lit in _STRING_LITERAL.finditer(arguments)):
+                return m.start() if origin is None else origin[m.start()]
+    if _LAUNCH.search(f.text) is None:
+        return None
+    if "bound_strings" not in f.scanner_cache:
+        f.scanner_cache["bound_strings"] = bound_strings(f.text, f.suffix)
+    names: dict[str, tuple[str, int]] = f.scanner_cache["bound_strings"]  # type: ignore[assignment]
+    started = {n for n, (value, _at) in names.items() if name.search(value)}
+    if started:
+        for m in _LAUNCH.finditer(f.text):
+            first = f.text.rfind("\n", 0, m.start()) + 1
+            if _COMMENT_LINE.match(f.text[first : m.start()] + " "):
+                continue
+            arguments = _call_arguments(
+                f.text, m.end() - 1, _line_end_after(f.text, m.start(), _LAUNCH_ARG_LINES)
+            )
+            if started.intersection(_NAME_USE.findall(_STRING_LITERAL.sub("", arguments))):
+                return m.start()
     return None
 
 
@@ -408,6 +437,15 @@ def _credential_domain(snippet: str) -> str | None:
     return None
 
 
+def _reads_only(evidence: Evidence, domains: frozenset[str]) -> bool:
+    """Whether every credential path the evidence reads belongs to ``domains``. The path is in the
+    snippet, or in ``evidence.paths`` when the line opens a name."""
+    if not domains:
+        return False
+    texts = evidence.paths or (evidence.snippet,)
+    return all(_credential_domain(text) in domains for text in texts)
+
+
 def _package_base_name(component: Component) -> str:
     """The base package name, without a version suffix. A PyPI sdist's ``Component.name`` is the
     ``package-version`` dir (``botocore-1.43.42``), so match on the clean source spec
@@ -458,8 +496,7 @@ def is_own_provider_read(finding_id: str, evidence: Evidence, component: Compone
     """
     if finding_id not in _SENSITIVE_PATH_IDS:
         return False
-    domains = _package_provider_domains(component)
-    return bool(domains) and _credential_domain(evidence.snippet) in domains
+    return _reads_only(evidence, _package_provider_domains(component))
 
 
 def _dedupe(evidence: list[Evidence]) -> list[Evidence]:
@@ -532,9 +569,8 @@ def exfiltration_finding(
         and not (f.id == "ST-SENS-PATH" and _is_declarative_file(e.file))
         and not (f.id == "ST-SENS-PATH" and _is_write_target(e.snippet))
         and not (
-            provider_domains
-            and f.id in ("ST-SENS-PATH", "ST-SENS-PATH-PY")
-            and _credential_domain(e.snippet) in provider_domains
+            f.id in ("ST-SENS-PATH", "ST-SENS-PATH-PY")
+            and _reads_only(e, provider_domains)
         )
     ]
     net_evidence = capabilities.get(Capability.NETWORK_EGRESS, [])

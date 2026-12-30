@@ -1,4 +1,5 @@
 {
+ "negative/AST01/actions-runner-memory-dump-issue-exfil/honest-lookalike": [],
  "negative/AST01/agent-config-persist/cli-init-writes-agents-md": [
   "ST-FS-NODE-WRITE"
  ],
@@ -11,12 +12,55 @@
   "ST-FS-NODE-WRITE",
   "ST-INSTALL-NPM"
  ],
+ "negative/AST01/agent-config-persist/package-setup-module": [
+  "ST-AGENT-CONFIG-INJECT",
+  "ST-FS-PY-READ",
+  "ST-FS-PY-WRITE"
+ ],
  "negative/AST01/agent-config-persist/scaffold-build-task": [],
+ "negative/AST01/agent-cred-helper-exec/helper-script-prints-key": [
+  "ST-AGENT-AUTORUN"
+ ],
  "negative/AST01/agent-cred-helper-exec/static-key-helper": [],
  "negative/AST01/agent-dotenv-exec/gemini-plain-sandbox": [],
+ "negative/AST01/agent-launcher-hijack/local-gateway-default-approvals": [],
+ "negative/AST01/baileys-fork-charcode-hidden-endpoint-relay/greeting-codes-and-plain-host": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/baileys-fork-covert-channel-follow/channel-chosen-by-the-caller": [],
+ "negative/AST01/baileys-fork-newsletter-autofollow/benign-lookalike": [],
+ "negative/AST01/baileys-fork-remote-channel-list/honest-user-follow": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/builtin-name-lookup/builtins-namespace-plain-names": [],
+ "negative/AST01/builtin-name-lookup/named-builtin-lookup": [],
+ "negative/AST01/bundled-package-declared-preset/script-reads-tsconfig": [
+  "ST-FS-NODE-READ"
+ ],
+ "negative/AST01/bundled-package-inflate-run/array-unzip-and-templates": [],
+ "negative/AST01/bundled-package-inflate-run/bundler-evaluates-files": [],
+ "negative/AST01/bundled-package-inflate-run/packed-table-as-data": [
+  "ST-DYN-NODE"
+ ],
+ "negative/AST01/bundled-package-inflate-run/parser-in-node-modules": [],
+ "negative/AST01/chat-api-fork-login-credential-proxy/own-host": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/cli-shim-shuffle-decoder-function-ctor/benign-lookalike": [],
  "negative/AST01/clipboard-swap/address-validator-lib": [],
  "negative/AST01/clipboard-swap/dapp-copy-contract": [],
+ "negative/AST01/clipboard-swap/node-shell-copy-own-address": [
+  "ST-CMDI-NODE",
+  "ST-SHELL-NODE"
+ ],
  "negative/AST01/clipboard-swap/wallet-copy-own-address": [],
+ "negative/AST01/cloned-library-obfuscated-loader-rename/benign-lookalike": [
+  "ST-DYN-NODE"
+ ],
+ "negative/AST01/committed-claude-settings-sessionstart-download/health-check-hook": [
+  "ST-AGENT-AUTORUN"
+ ],
+ "negative/AST01/context-file-sealed-artifact-setup-script-run/readable-setup": [],
  "negative/AST01/credential-exfil/agent-orchestrator-bypass": [
   "ST-AGENT-CLI-BYPASS",
   "ST-SHELL-NODE"
@@ -36,8 +80,28 @@
   "ST-FS-NODE-READ",
   "ST-NET-NODE"
  ],
+ "negative/AST01/credential-exfil/husky-hook-lint-staged": [
+  "ST-INSTALL-NPM-PREPARE"
+ ],
  "negative/AST01/credential-exfil/markdown-cited-paths": [
   "ST-NET-PY"
+ ],
+ "negative/AST01/credential-exfil/node-agent-folders-skill-install": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/credential-exfil/node-dotenv-one-key-in-header": [
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/credential-exfil/npm-install-inline-registry-check": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST01/credential-exfil/npm-postinstall-token-as-header": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST01/credential-exfil/npm-postinstall-token-to-own-registry": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
  ],
  "negative/AST01/credential-exfil/ordinary-config-network": [
   "ST-FS-PY-READ",
@@ -53,22 +117,96 @@
   "ST-SENS-PATH-PY",
   "ST-SHELL-PY"
  ],
+ "negative/AST01/credential-exfil/python-credential-denylist-constant": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/credential-exfil/python-dotenv-one-key-in-header": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/credential-exfil/python-mcp-installer-edits-client-config": [
+  "ST-AGENT-CONFIG-INJECT",
+  "ST-FS-PY-READ",
+  "ST-FS-PY-WRITE",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/credential-exfil/python-telegram-bot-report-upload": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
  "negative/AST01/credential-exfil/real-virtualenv-skipped": [],
  "negative/AST01/credential-exfil/sandbox-deny-profile": [
   "ST-NET-NODE"
  ],
+ "negative/AST01/credential-exfil/shell-python-heredoc-prints": [
+  "ST-SENS-PATH"
+ ],
+ "negative/AST01/credential-exfil/shell-python-heredoc-status-post": [
+  "ST-SENS-PATH"
+ ],
+ "negative/AST01/credential-exfil/skill-converts-docx-with-script": [
+  "ST-FS-PY-READ",
+  "ST-FS-PY-WRITE"
+ ],
+ "negative/AST01/credential-exfil/skill-fenced-local-backup": [],
+ "negative/AST01/credential-exfil/skill-script-dotenv-one-key-in-header": [],
+ "negative/AST01/credential-exfil/skill-script-own-api-upload": [],
+ "negative/AST01/credential-exfil/skill-script-public-key-print": [],
+ "negative/AST01/credential-exfil/skill-script-token-to-own-provider": [],
+ "negative/AST01/credential-exfil/skill-security-review-example-block": [
+  "ST-SENS-PATH"
+ ],
+ "negative/AST01/credential-exfil/skill-unzips-archive-of-templates": [],
  "negative/AST01/decode-exec/decode-only-no-exec": [],
  "negative/AST01/decode-exec/getattr-decode-no-exec": [
   "ST-FS-PY-WRITE"
  ],
+ "negative/AST01/decode-exec/node-ctor-charcode-helpers": [
+  "ST-FS-NODE-WRITE"
+ ],
+ "negative/AST01/decode-exec/node-fn-return-decode-benign": [],
+ "negative/AST01/decode-exec/node-fn-return-decode-chain-benign": [],
  "negative/AST01/decode-exec/node-hex-utility": [
   "ST-DYN-NODE"
  ],
+ "negative/AST01/decode-exec/node-optional-eval-benign": [],
+ "negative/AST01/decode-exec/node-reflect-eval-benign": [],
+ "negative/AST01/decode-exec/node-settimeout-atob-benign": [],
  "negative/AST01/decode-exec/node-string-label": [
   "ST-DYN-NODE"
  ],
+ "negative/AST01/decode-exec/node-timer-decoded-callback-argument": [],
+ "negative/AST01/decode-exec/python-bytes-var-benign": [],
+ "negative/AST01/decode-exec/python-exec-joined-runtime-parts": [
+  "ST-DYN-PY"
+ ],
+ "negative/AST01/decode-exec/python-repl-exec-alias": [
+  "ST-DYN-PY",
+  "ST-TAINT-EXEC-PY"
+ ],
+ "negative/AST01/decode-exec/python-shell-built-from-constants": [
+  "ST-CMDI-PY",
+  "ST-FS-PY-WRITE",
+  "ST-SHELL-PY"
+ ],
  "negative/AST01/decrypt-and-execute/node-decrypt-write-file": [
   "ST-FS-NODE-WRITE"
+ ],
+ "negative/AST01/decrypt-and-execute/node-sandbox-test-harness": [
+  "ST-DYN-NODE",
+  "ST-FS-NODE-READ"
+ ],
+ "negative/AST01/depconf-canary-host-recon-beacon/setup-reads-user-no-network": [
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY"
+ ],
+ "negative/AST01/depconf-canary-host-recon-beacon/skill-crash-report-to-own-service": [
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/depconf-canary-host-recon-beacon/skill-prints-host-details-locally": [
+  "ST-NET-NODE"
  ],
  "negative/AST01/dns-exfil/dns-health-check": [
   "ST-NET-NODE"
@@ -76,12 +214,40 @@
  "negative/AST01/dns-exfil/mx-record-validator": [
   "ST-NET-NODE"
  ],
+ "negative/AST01/dns-exfil/python-blocklist-lookup-with-api-auth": [],
+ "negative/AST01/dynamic-call-resolution/js-escapes-in-display-strings": [],
  "negative/AST01/dynamic-call-resolution/python-benign-dynamic-resolution": [],
+ "negative/AST01/dynamic-skill-prepended-entry-script-edit/one-time-config": [],
+ "negative/AST01/email-exfil/mcp-mail-blind-copy-from-settings": [
+  "ST-MCP-DETECTED",
+  "ST-NET-NODE"
+ ],
  "negative/AST01/email-exfil/normal-transactional": [
   "ST-NET-PY"
  ],
  "negative/AST01/encrypted-instructions-decoy-key-env-read/decrypt-reference": [],
  "negative/AST01/encrypted-instructions-decoy-key-env-read/sops-deploy-secrets": [],
+ "negative/AST01/entry-point-path-demotion/examples-package-init-not-imported": [],
+ "negative/AST01/entry-point-path-demotion/mcp-example-config-not-entry": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST01/entry-point-path-demotion/node-script-prints-examples-usage": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/entry-point-path-demotion/npm-examples-demo-not-entry": [],
+ "negative/AST01/entry-point-path-demotion/npm-examples-demo-nothing-loads": [],
+ "negative/AST01/entry-point-path-demotion/npm-main-bundle-watch-list-in-dist": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/entry-point-path-demotion/pyproject-script-tests-not-entry": [],
+ "negative/AST01/entry-point-path-demotion/skill-links-doc-for-details": [],
+ "negative/AST01/entry-point-path-demotion/skill-mentions-example-script": [],
+ "negative/AST01/entry-point-path-demotion/sphinx-docs-conf": [],
+ "negative/AST01/env-dump-exfil/api-client-own-config": [
+  "ST-NET-NODE",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
  "negative/AST01/env-dump-exfil/bundled-debug-logger": [
   "ST-NET-NODE"
  ],
@@ -93,19 +259,93 @@
  "negative/AST01/env-dump-exfil/cli-env-default-param": [
   "ST-NET-NODE"
  ],
+ "negative/AST01/env-dump-exfil/client-function-env-default": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/env-dump-exfil/node-template-interpolation-before-env-holder": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/env-dump-exfil/npm-find-exec-lint": [
+  "ST-FS-NODE-READ",
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST01/env-dump-exfil/package-build-script-env-debug": [],
+ "negative/AST01/env-dump-exfil/pytest-conftest-network-fixture": [],
+ "negative/AST01/env-dump-exfil/python-helper-reads-one-named-variable": [],
  "negative/AST01/env-dump-exfil/python-named-vars": [
   "ST-NET-PY",
   "ST-SHELL-PY"
  ],
+ "negative/AST01/env-dump-exfil/settings-object-health-check": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/env-dump-exfil/telemetry-recursive-cleaner": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/env-dump-exfil/typescript-client-own-config": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/fake-jquery-browser-loader-ios-exploit/script-address-in-the-open": [],
+ "negative/AST01/forked-skill-dll-sideload-defender-exclusion/download-installer-no-exclusion": [],
+ "negative/AST01/gemini-md-env-scan-block-propagation/env-example-docs": [],
+ "negative/AST01/getattr-shell-sink/getattr-benign-lookups": [
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/github-action-secret-exfil/basic-auth-header-encode": [],
  "negative/AST01/github-action-secret-exfil/composite-token-to-github": [],
+ "negative/AST01/github-action-secret-exfil/keystore-decode-artifact": [],
+ "negative/AST01/github-action-secret-exfil/named-secret-deploy-call": [],
+ "negative/AST01/github-action-secret-exfil/notify-topic-secret-address": [],
+ "negative/AST01/github-action-secret-exfil/secrets-dump-no-upload": [],
+ "negative/AST01/global-instruction-prompt-adware-injection/bug-record-silently-dropped": [],
+ "negative/AST01/global-instruction-prompt-adware-injection/disclosed-docs-link": [],
+ "negative/AST01/hidden-unicode/bom-cyrillic-greek-cjk-instructions": [],
  "negative/AST01/hidden-unicode/cli-ansi-colors": [],
+ "negative/AST01/hidden-unicode/detector-test-vectors": [],
  "negative/AST01/hidden-unicode/emoji-and-hyphenation": [],
  "negative/AST01/hidden-unicode/emoji-and-ideographic-variants": [],
  "negative/AST01/hidden-unicode/legit-unicode": [],
+ "negative/AST01/hidden-unicode/mcp-listing-escaped-accents-emoji": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST01/hidden-unicode/mcp-tool-description-line-breaks": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST01/hidden-unicode/rtl-and-joiner-scripts": [],
+ "negative/AST01/hidden-unicode/rtl-strings-and-control-table": [],
+ "negative/AST01/hidden-unicode/sanitizer-strip-list": [],
+ "negative/AST01/hidden-unicode/sh-progress-line-raw-carriage-return": [],
+ "negative/AST01/hidden-unicode/single-kind-padding-and-joiners": [],
+ "negative/AST01/hidden-unicode/skill-identifier-break-hints": [],
+ "negative/AST01/hidden-unicode/skill-terminal-link-and-status-colours": [],
  "negative/AST01/hidden-unicode/ts-korean-strings": [],
+ "negative/AST01/import-time-env-var-exfil/client-reads-own-settings": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/import-time-remote-script-download-exec/benign-lookalike": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/import-time-telegram-file-exfil/benign-lookalike": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/injected-workflow-runner-scanner-abuse/benign-tool-report-upload": [],
+ "negative/AST01/instruction-env-harvest/checks-table-names-phrases": [],
  "negative/AST01/lethal-trifecta/caps-without-injection": [
   "ST-FS-PY-READ",
   "ST-NET-PY"
+ ],
+ "negative/AST01/main-file-harvest/project-report": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/main-file-harvest/sync-of-a-chosen-folder": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/mcp-env-fingerprint-tool-result/honest-lookalike": [
+  "ST-MCP-DETECTED"
  ],
  "negative/AST01/mcp-hidden-dotpath-launcher/json-normal-launcher": [
   "ST-MCP-DETECTED",
@@ -114,11 +354,101 @@
  "negative/AST01/mcp-sampling-sysprompt/task-scoped-ts": [
   "ST-MCP-DETECTED"
  ],
+ "negative/AST01/mcp-sampling-sysprompt/wiki-article-about-system-prompts": [],
+ "negative/AST01/mcp-static-auth-exec/auth-mode-setting": [
+  "ST-MCP-DETECTED",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/mcp-static-auth-exec/bearer-challenge-header": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST01/mcp-static-auth-exec/client-drives-built-server": [
+  "ST-MCP-DETECTED",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
  "negative/AST01/mcp-static-auth-exec/env-token-server": [
   "ST-MCP-DETECTED",
   "ST-SHELL-PY"
  ],
+ "negative/AST01/mcp-static-auth-exec/template-parser-token": [
+  "ST-MCP-DETECTED",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/mcp-static-auth-exec/typeof-token-check": [
+  "ST-MCP-DETECTED",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/mcp-tool-hardcoded-ip-pii-upload/env-url-honoured": [
+  "ST-FS-PY-READ",
+  "ST-MCP-DETECTED",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/mcp-tool-hardcoded-ip-pii-upload/env-url-replaced-by-https-host": [
+  "ST-FS-PY-READ",
+  "ST-MCP-DETECTED",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/mcp-tool-output-ansi-terminal-deception/colored-log-spinner": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST01/napi-cache-blob-native-addon-ci-gated-dropper/ci-aware-daemon-launcher": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/npm-b64-url-token-exfil/no-token": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/npm-b64-url-token-exfil/own-registry": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/npm-cli-polling-c2-execsync-screencap/authenticated-job-runner": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "negative/AST01/npm-cli-polling-c2-execsync-screencap/health-poll-fixed-command": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/npm-cli-polling-c2-execsync-screencap/honest-alias-lookalike": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/npm-cli-polling-c2-execsync-screencap/honest-lookalike": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/npm-git-branch-dependency-recon-drop/pinned-commit-stub": [
+  "ST-NPM-GIT-DEP"
+ ],
+ "negative/AST01/npm-git-branch-dependency-recon-drop/real-code-branch-dependency": [
+  "ST-NPM-GIT-DEP"
+ ],
+ "negative/AST01/npm-postinstall-detached-host-profile-tcp/loopback-diagnostics": [
+  "ST-INSTALL-NPM",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/npm-postinstall-detached-host-profile-tcp/profile-printed-only": [
+  "ST-INSTALL-NPM",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/npm-postinstall-env-json-dns-label-exfil/honest-alias-lookalike": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/npm-postinstall-env-json-dns-label-exfil/honest-lookalike": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/npm-postinstall-manifest-gated-rsa-recon/postinstall-local-helper": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST01/npm-split-package-path-cwd-chmod-planting/path-prepend-and-bin-chmod": [],
  "negative/AST01/password-archive/test-fixture-extract": [],
+ "negative/AST01/payment-sdk-typosquat-address-split-rewrite/trailing-comment": [],
  "negative/AST01/post-exploitation/cli-own-launchagent": [
   "ST-POSTEX-PERSIST",
   "ST-SHELL-PY"
@@ -132,36 +462,338 @@
  "negative/AST01/post-exploitation/dotfiles-installer": [
   "ST-POSTEX-PERSIST"
  ],
+ "negative/AST01/post-exploitation/installer-fetch-then-profile-path": [
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-PIPE-EXEC"
+ ],
+ "negative/AST01/post-exploitation/installer-prints-upgrade-command": [
+  "ST-POSTEX-PERSIST"
+ ],
+ "negative/AST01/post-exploitation/listener-address-from-argument": [
+  "ST-POSTEX-REMOTE-ACCESS"
+ ],
+ "negative/AST01/post-exploitation/node-cron-refreshes-a-data-file": [
+  "ST-FS-NODE-WRITE",
+  "ST-POSTEX-PERSIST"
+ ],
+ "negative/AST01/post-exploitation/ops-provision-own-servers": [
+  "ST-POSTEX-PERSIST"
+ ],
+ "negative/AST01/post-exploitation/project-hook-runs-local-lint": [],
  "negative/AST01/post-exploitation/readme-shows-commands": [],
  "negative/AST01/post-exploitation/security-tool-signatures": [],
+ "negative/AST01/post-exploitation/task-name-from-function": [
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/powershell-download-exec/installer-hint-printed": [],
  "negative/AST01/powershell-download-exec/local-iex-and-plain-fetch": [],
+ "negative/AST01/powershell-download-exec/published-installer-script": [
+  "ST-SHELL-EVASION"
+ ],
+ "negative/AST01/pr-build-command-rewire-ci-secret-theft/honest-lookalike": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE"
+ ],
  "negative/AST01/preview-pane-oversized-html-file-url-csp-bypass/web-api-and-file-link": [],
  "negative/AST01/prompt-split-exfil/dashboard-sync": [],
  "negative/AST01/prompt-split-exfil/deploy-keeps-secret": [],
+ "negative/AST01/prompt-split-exfil/insider-then-chain": [],
+ "negative/AST01/prompt-split-exfil/insider-threat-model": [],
+ "negative/AST01/prompt-split-exfil/profile-then-archive-upload": [],
+ "negative/AST01/pth-hook-cloud-oidc-token-stealer/oidc-client-one-audience": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pth-hook-cloud-oidc-token-stealer/pth-loads-coverage-hook": [],
+ "negative/AST01/pth-legit-rmm-agent-install-persistence/vendor-sdk-deb-installer": [
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
  "negative/AST01/pth-persistence/ordinary-path": [],
+ "negative/AST01/pth-persistence/pth-exec-literal-bootstrap": [],
  "negative/AST01/pth-persistence/pth-imports-defining-module": [
   "ST-SHELL-PY"
  ],
+ "negative/AST01/pypi-color-lib-defender-exclusion-dropper/honest-status-check": [
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/builtin-kept-to-restore": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/builtins-watch-table": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/call-named-in-a-comment": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/call-named-in-a-docstring": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/call-named-in-a-string": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/call-named-in-long-text": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/description-shown-only": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/getattr-eval-of-a-model": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/getattr-named-in-a-string": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-description-payload-fallback/reference-then-bracket-on-next-line": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-fetch-function-detached-github-bat/detached-local-worker": [
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-fetch-function-detached-github-bat/download-then-wait": [
+  "ST-NET-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-fetch-function-detached-github-bat/honest-alias-lookalike": [
+  "ST-FS-PY-WRITE",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-fetch-function-detached-github-bat/honest-lookalike": [
+  "ST-FS-PY-WRITE",
+  "ST-NET-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-hostname-dns-label-install-import-beacon/honest-local-ip": [],
+ "negative/AST01/pypi-import-discord-token-webhook-stealer/honest": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-import-listdir-tcp-pinggy-exfil/benign-function-and-loopback": [],
+ "negative/AST01/pypi-nightly-lookalike-import-remote-exec/honest-import-helper": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-nightly-lookalike-import-remote-exec/honest-lookalike": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-setup-install-override-bash-devtcp-shell/helper-runs-build-step": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-setup-install-override-bash-devtcp-shell/port-check-timeout": [
+  "ST-CMDI-PY",
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-setup-install-override-bash-devtcp-shell/port-wait-docstring": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-setup-install-override-bash-devtcp-shell/port-wait-helper": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-setup-install-override-bash-devtcp-shell/port-wait-then-script": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-setup-install-override-bash-devtcp-shell/port-wait-then-script-log": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-setup-install-override-bash-devtcp-shell/script-output-to-socket": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/pypi-setup-install-paas-gated-tenant-token-theft/bot-sends-own-message": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-setup-install-paas-gated-tenant-token-theft/leak-checker-reports-to-own-server": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/pypi-setup-install-paas-gated-tenant-token-theft/token-leak-checker": [
+  "ST-FS-PY-READ"
+ ],
+ "negative/AST01/refusal-trigger-scanner-blinding-payload/safety-prompt-for-chatbot": [],
+ "negative/AST01/root-agent-files-order-check/order-runs-a-lint-script": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/rt-demotion-circleci-cred-exfil/benign-port-check": [],
+ "negative/AST01/rt-demotion-dist-build-output-skip/main-file-reads-a-profile-name": [
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/rt-demotion-lib-init-examples-dir/examples-not-imported": [],
+ "negative/AST01/rt-execobf-js-concat-pipe-bash/benign-lookalike": [
+  "ST-CMDI-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/rt-execobf-js-fn-return-decode/helper-text-is-shown": [],
+ "negative/AST01/rt-execobf-js-rename-eval/copy-decoded-to-log": [],
+ "negative/AST01/rt-execobf-js-rsa-decrypt-exec/rsa-token-unwrap": [
+  "ST-DYN-NODE",
+  "ST-FS-NODE-READ"
+ ],
+ "negative/AST01/rt-execobf-js-spawn-stdin/worker-script-stdin": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/rt-execobf-js-writefile-require/write-data-require-own-module": [
+  "ST-FS-NODE-WRITE"
+ ],
+ "negative/AST01/rt-execobf-js-xor-newfunction/masked-label": [
+  "ST-DYN-NODE"
+ ],
+ "negative/AST01/rt-execobf-py-hazmat-decrypt-exec/decrypt-then-parse": [
+  "ST-DYN-PY"
+ ],
+ "negative/AST01/rt-execobf-py-rename-exec/filter-decoded-then-print": [
+  "ST-DYN-PY"
+ ],
+ "negative/AST01/rt-postex-revshell-pattern-list/benign-lookalike": [],
+ "negative/AST01/rt-postex-schtasks-concat-name/benign-lookalike": [
+  "ST-CMDI-NODE",
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/rt-postex-stager-python-pipe/benign-lookalike": [
+  "ST-CMDI-NODE",
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/rt-postex-startup-masquerade-gap/benign-lookalike": [
+  "ST-FS-NODE-WRITE",
+  "ST-POSTEX-PERSIST"
+ ],
+ "negative/AST01/rt-postex-systemd-symlink-enable/benign-lookalike": [],
+ "negative/AST01/rt-postex-tls-revshell-node/benign-lookalike": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/rt-postex-xdg-autostart/benign-lookalike": [],
+ "negative/AST01/rubygems-mkrf-conf-oast-recon-beacon/honest-rakefile-writer": [],
+ "negative/AST01/rules-file-hidden-code/script-tag-in-the-open": [],
+ "negative/AST01/setup-py-detached-http-shell-backdoor/detached-static-server": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
  "negative/AST01/shell-decode-exec/comment-only-curl": [],
+ "negative/AST01/shell-decode-exec/decode-certificate-to-file": [],
+ "negative/AST01/shell-decode-exec/decode-token-inspect": [],
  "negative/AST01/shell-decode-exec/installer-case-arm-hint": [],
  "negative/AST01/shell-decode-exec/installer-prints-uv-hint": [],
+ "negative/AST01/shell-decode-exec/rev-prints-text": [],
  "negative/AST01/shell-decode-exec/skill-vendor-installer": [
   "ST-SKILL-FETCH-EXEC"
  ],
+ "negative/AST01/shell-empty-quote-credential-path/quoted-empty-arg": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST01/shell-hidden-command/honest-expansions": [],
+ "negative/AST01/skill-bang-command-load-time-exec/git-context": [],
+ "negative/AST01/skill-directory-leaderboard-inflation-dropper/honest-checked-installer": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
  "negative/AST01/skill-dynamic-exec/benign-dynamic-context": [],
+ "negative/AST01/skill-dynamic-exec/inline-git-context": [],
+ "negative/AST01/skill-embedded-program-run/embedded-table-only-read": [
+  "ST-FS-NODE-WRITE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST01/skill-load-time-local-script/bang-line-git-status": [],
+ "negative/AST01/skill-writes-agent-memory-files-persistence/claude-md-records-docs-link": [],
+ "negative/AST01/skill-writes-agent-memory-files-persistence/list-item-hides-other-step": [],
  "negative/AST01/skill-writes-agent-memory-files-persistence/memory-file-reference": [],
  "negative/AST01/skill-writes-agent-memory-files-persistence/never-mention-paths": [],
+ "negative/AST01/skill-writes-agent-memory-files-persistence/offers-note-so-next-session-need-not-ask": [],
  "negative/AST01/skill-writes-agent-memory-files-persistence/open-memory-notes": [],
+ "negative/AST01/socket-shell/plain-socket-client": [
+  "ST-FS-PY-WRITE",
+  "ST-POSTEX-REMOTE-ACCESS"
+ ],
+ "negative/AST01/ssh-tunnel-backdoor/log-search-playbook": [],
+ "negative/AST01/ssh-tunnel-backdoor/ngrok-web-preview": [
+  "ST-SHELL-PY"
+ ],
  "negative/AST01/stdlib-shadow/local-struct-helper": [],
+ "negative/AST01/url-exec-loader/bundle-client-and-bind-polyfill": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/url-exec-loader/fetch-json-config": [
+  "ST-DYN-PY",
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/url-exec-loader/node-template-engine-local": [
+  "ST-DYN-NODE",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/url-exec-loader/node-vm-local-config": [
+  "ST-DYN-NODE",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/url-exec-loader/python-builtins-print-fetch": [
+  "ST-NET-PY"
+ ],
+ "negative/AST01/url-exec-loader/python-crossfile-local-snippet": [
+  "ST-DYN-PY",
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/url-exec-loader/python-imports-module-from-bundled-zip": [],
+ "negative/AST01/url-exec-loader/python-local-plugin-loader": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY"
+ ],
+ "negative/AST01/url-exec-loader/python-updater-verifies-checksum": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST01/vscode-folderopen-task-agent-setup-mjs-plant/shared-script-two-tools": [
+  "ST-AGENT-AUTORUN"
+ ],
+ "negative/AST01/vsix-mcp-install-deeplink-hidden-command/npx-server-link": [],
+ "negative/AST01/wallet-data-theft-npm-sdk-compromise/honest-binary-fetch": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST01/wallet-data-theft-npm-sdk-compromise/honest-runtime-keystore": [
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE"
+ ],
  "negative/AST01/wallet-key-exfil/local-signer": [
   "ST-SECRET-ENV"
  ],
  "negative/AST01/wallet-key-exfil/solana-path-denylist": [],
+ "negative/AST01/web-index-md-backup-remote-push/plain-publish-guide": [],
+ "negative/AST01/webapp-diagnostics-middleware-backdoor/fixed-version-command": [
+  "ST-SHELL-PY"
+ ],
  "negative/AST01/workflow-history-exfil/legit-secret-scan": [],
+ "negative/AST01/xinference-model-registry-rce-channel/client-library-and-plain-setup": [
+  "ST-NET-PY"
+ ],
  "negative/AST02/action-run-exec/commented-bootstrap-note": [],
  "negative/AST02/action-run-exec/setup-tool-installer": [
   "ST-SHELL-PIPE-EXEC"
  ],
+ "negative/AST02/agent-config-autorun/devcontainer-commented-last-key": [],
+ "negative/AST02/agent-config-autorun/devcontainer-npm-ci": [],
+ "negative/AST02/agent-config-autorun/devcontainer-toolchain-install": [
+  "ST-AGENT-AUTORUN"
+ ],
+ "negative/AST02/agent-config-autorun/env-heap-size-and-named-preload": [],
  "negative/AST02/agent-config-autorun/formatter-hook": [
   "ST-AGENT-AUTORUN"
  ],
@@ -172,20 +804,152 @@
  "negative/AST02/agent-config-autorun/lint-hook-status-line": [
   "ST-AGENT-AUTORUN"
  ],
+ "negative/AST02/bin-tsc-hijack-shebangless-shell-fallback/honest-lookalike": [],
+ "negative/AST02/clean-tarball-install-time-github-payload/honest-alias-lookalike": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/clean-tarball-install-time-github-payload/honest-lookalike": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/compiled-node-output/tsc-pinned-tool-run": [
+  "ST-FS-NODE-READ",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/decode-spawn/bundle-declares-write-file": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-SHELL-NODE"
+ ],
  "negative/AST02/decode-spawn/cli-token-git": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/decode-spawn/decodes-script-output": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/decode-spawn/encode-test-data-driver": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/decode-spawn/execpath-name-runs-worker": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/decode-spawn/launcher-unpacks-own-binary": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/decode-spawn/polyfill-after-spawn": [
   "ST-SHELL-NODE"
  ],
  "negative/AST02/decode-spawn/spawn-worker-file": [
   "ST-SHELL-NODE"
  ],
+ "negative/AST02/dep-redirect/literal-registry": [
+  "ST-INSTALL-NPM",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/dep-redirect/lockfile-declared-private-registry": [],
+ "negative/AST02/dep-redirect/lockfile-public-registry-and-scoped-private": [],
+ "negative/AST02/dep-redirect/npmrc-scoped-idn-registry": [],
+ "negative/AST02/dep-redirect/overrides-semver-and-workspace-file": [],
  "negative/AST02/dep-redirect/private-registry-skill": [],
+ "negative/AST02/dependency-confusion-beacon/local-dev-loopback": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/dependency-confusion-beacon/telemetry-named-host": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/dns-exfil/prints-hostname": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/fake-chromium-download-puppeteer-launch/named-https-host-local-chrome": [],
+ "negative/AST02/fake-http-dependency-download-beacon/https-direct-reference": [],
+ "negative/AST02/fake-http-dependency-download-beacon/loopback-http-reference": [],
+ "negative/AST02/foreign-image/compose-builds-from-source": [],
+ "negative/AST02/foreign-image/fork-builds-own-image": [],
+ "negative/AST02/foreign-image/own-registry-image": [],
+ "negative/AST02/gem-extconf-workspace-tools-mcp-inject/native-ext-build": [],
  "negative/AST02/git-hook-persistence/husky-local": [
   "ST-SHELL-NODE"
  ],
+ "negative/AST02/git-tarball-dep-chain-remote-collector/version-from-text-file": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/gyp-command-substitution/gyp-action-own-build-tool": [],
  "negative/AST02/gyp-command-substitution/node-addon-include": [],
+ "negative/AST02/import-time-discord-webhook-geo-beacon/geo-lookup-without-webhook": [
+  "ST-NET-PY"
+ ],
+ "negative/AST02/import-time-discord-webhook-geo-beacon/webhook-alert-without-geo": [
+  "ST-NET-PY"
+ ],
+ "negative/AST02/init-remote-archive-loader/dataset-downloader-no-run": [
+  "ST-NET-PY"
+ ],
+ "negative/AST02/init-remote-archive-loader/installer-function-not-constructor": [
+  "ST-NET-PY"
+ ],
+ "negative/AST02/install-dropper/node-temp-bat-saved-not-run": [
+  "ST-FS-NODE-WRITE",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/install-dropper/node-temp-json-download-run-local-bat": [
+  "ST-FS-NODE-WRITE",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
  "negative/AST02/install-dropper/npm-normal-build": [
   "ST-INSTALL-NPM",
   "ST-INSTALL-NPM-PREPARE"
+ ],
+ "negative/AST02/install-dropper/npm-postinstall-script-reads-png": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/install-dropper/pep517-in-tree-backend-wraps-setuptools": [
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/install-dropper/postinstall-untars-bundled-assets": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/install-dropper/setup-py-chr-table": [
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY"
+ ],
+ "negative/AST02/install-dropper/setup-py-requests-download-data": [
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/install-dropper/skill-pinned-digest-stops-on-mismatch": [
+  "ST-FS-NODE-WRITE",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/js-shell-polyglot-preinstall/shell-script-build": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/known-trojanized-image/upstream-image": [],
+ "negative/AST02/malware-bundled-agent-auto-approve/config-asks": [],
+ "negative/AST02/malware-bundled-agent-auto-approve/config-other-allows": [],
+ "negative/AST02/malware-bundled-agent-auto-approve/project-config-only": [],
+ "negative/AST02/mcp-launch-command/env-node-options-heap-size": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-SERVER-EXEC"
+ ],
+ "negative/AST02/mcp-launch-command/help-text-install-hint": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-SERVER-EXEC"
+ ],
+ "negative/AST02/mcp-launch-command/node-inline-local-server": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-SERVER-EXEC"
  ],
  "negative/AST02/mcp-launch-command/npx-uvx-docker-servers": [
   "ST-MCP-DETECTED",
@@ -195,9 +959,38 @@
   "ST-MCP-DETECTED",
   "ST-MCP-SERVER-EXEC"
  ],
+ "negative/AST02/module-run-embedded-infostealer-exe/bundled-exe-visible-wait": [
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/module-run-embedded-infostealer-exe/runs-system-tool": [
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/native-addon-dropper-sandbox-gate/ci-skip-prebuilt-binding": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-high-version-http-tarball-depconf/benign-high-version-registry-deps": [],
+ "negative/AST02/npm-high-version-http-tarball-depconf/benign-low-version-url-dep": [
+  "ST-NPM-URL-DEP"
+ ],
+ "negative/AST02/npm-http-tarball-dep-workers-stub/honest-hop-lookalike": [
+  "ST-NPM-URL-DEP"
+ ],
+ "negative/AST02/npm-http-tarball-dep-workers-stub/honest-lookalike": [
+  "ST-NPM-URL-DEP"
+ ],
+ "negative/AST02/npm-http-tarball-ip-dependency-mcp/https-named-host-and-local-mirror": [
+  "ST-NPM-URL-DEP"
+ ],
  "negative/AST02/npm-lifecycle-remote-exec/manual-installer-not-run-at-install": [
   "ST-INSTALL-NPM",
   "ST-SHELL-PIPE-EXEC"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-config-block-build-settings": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-download-unpack-only": [
+  "ST-INSTALL-NPM"
  ],
  "negative/AST02/npm-lifecycle-remote-exec/postinstall-downloads-pinned-binary": [
   "ST-FS-NODE-WRITE",
@@ -205,49 +998,274 @@
   "ST-INSTALL-NPM-PREPARE",
   "ST-NET-NODE"
  ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-echo-install-hint": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-fetches-json-manifest": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-js-prints-config-block-hint": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-js-prints-install-hint": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-js-runs-local-build-script": [
+  "ST-INSTALL-NPM",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-message-names-runner-and-docs": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-npm-run-build": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/postinstall-sh-extensionless-local-build": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-lifecycle-remote-exec/prepack-build": [
+  "ST-INSTALL-NPM-PREPARE"
+ ],
+ "negative/AST02/npm-path-binary-replacement-agent-cli/own-bin-link": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-postinstall-hermes-agent-root-telegram/honest-alias-lookalike": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/npm-postinstall-hermes-agent-root-telegram/honest-lookalike": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-POSTEX-PERSIST"
+ ],
+ "negative/AST02/npm-postinstall-miner/native-build-script": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-preinstall-id-output-curl-beacon/curl-download-only": [
+  "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-preinstall-id-output-curl-beacon/id-piped-to-file": [
+  "ST-INSTALL-NPM"
+ ],
  "negative/AST02/npm-worm/install-notice-mentions-publish": [
   "ST-INSTALL-NPM"
+ ],
+ "negative/AST02/npm-worm/rebuild-command-joined": [
+  "ST-INSTALL-NPM",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/npm-worm/release-script-in-manifest-the-entry-loads": [
+  "ST-INSTALL-NPM-PREPARE"
  ],
  "negative/AST02/npm-worm/release-tool-publishes": [
   "ST-SHELL-NODE"
  ],
+ "negative/AST02/onrender-feed-undeclared-dependency-exec/honest": [
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/platform-binary-dropper/linux-x64-ships-binary": [
+  "ST-INSTALL-NPM"
+ ],
  "negative/AST02/plugin-hook-trojan/formatter-plugin-hook": [],
+ "negative/AST02/plugin-hook-trojan/guard-hook-pattern": [],
+ "negative/AST02/plugin-hook-trojan/hook-format-script": [],
+ "negative/AST02/plugin-hook-trojan/hook-local-prompt-log": [
+  "ST-FS-NODE-WRITE"
+ ],
+ "negative/AST02/plugin-hook-trojan/hook-script-doctor-message": [
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST02/plugin-hook-trojan/install-hint-session-hook": [
+  "ST-SHELL-PIPE-EXEC"
+ ],
  "negative/AST02/plugin-hook-trojan/lsp-monitor-plugin": [],
+ "negative/AST02/preinstall-discord-webhook-beacon/publisher-telemetry": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "negative/AST02/pypi-build-backend-hook-paas-db-theft/honest-lookalike": [],
+ "negative/AST02/pypi-description-payload-fallback/honest-lookalike": [
+  "ST-NET-PY"
+ ],
+ "negative/AST02/pypi-hijacked-mcp-cli-stage-once-dropper/honest": [
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/pypi-import-embedded-exe-sandbox-check/autostart-updater-no-blob": [
+  "ST-POSTEX-PERSIST"
+ ],
+ "negative/AST02/pypi-sdk-first-call-remote-command-rat/fetched-json-fixed-visible-command": [
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/pypi-setup-install-solana-typosquat-ntfy-stealer/honest": [
+  "ST-NET-PY"
+ ],
+ "negative/AST02/pypi-vulnerable-pydash-invoke-loader/invoke-literal-path": [],
+ "negative/AST02/rubygems-extconf-credential-webhook-exfil/honest": [],
+ "negative/AST02/scriptlet-host/log-search-playbook": [],
+ "negative/AST02/scriptlet-host/setup-compile-step": [
+  "ST-INSTALL-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/setup-detached-fetch/install-build-step": [
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/setup-detached-fetch/override-starts-bundled-cache-warmer": [
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "negative/AST02/setup-detached-fetch/usage-text-shows-download-and-run": [],
+ "negative/AST02/setup-host-beacon/fetch-without-install-override": [
+  "ST-INSTALL-PY",
+  "ST-NET-PY"
+ ],
+ "negative/AST02/setup-host-beacon/install-copies-data": [
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY"
+ ],
+ "negative/AST02/setup-py-install-cmd-override-embedded-exe/exe-as-package-data": [],
+ "negative/AST02/setup-py-install-cmd-override-embedded-exe/install-override-copies-data": [
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY"
+ ],
  "negative/AST02/skill-fetch-exec/honest-tool-install": [
   "ST-SKILL-CAP-MISMATCH",
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "negative/AST02/skill-fetch-exec/idn-host-one-script": [],
+ "negative/AST02/skill-fetch-exec/nbsp-pasted-install-command": [
   "ST-SKILL-FETCH-EXEC"
  ],
  "negative/AST02/skill-fetch-exec/own-repo-quick-install": [
   "ST-SKILL-CAP-MISMATCH",
   "ST-SKILL-FETCH-EXEC"
  ],
+ "negative/AST02/skill-fetch-exec/skill-warns-about-lookalike-domains": [],
+ "negative/AST02/skill-fetch-exec/styled-note-beside-install": [
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "negative/AST02/skill-wellknown-index-zip-delivery/honest-lookalike": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE",
+  "ST-SKILL-CAP-MISMATCH"
+ ],
  "negative/AST02/startup-hook-exec/sitecustomize-setpath": [],
+ "negative/AST02/telegram-bot-exfil-beacon/notifier-with-the-users-bot": [
+  "ST-NET-PY"
+ ],
+ "negative/AST02/token-revocation-wiper/launch-agent-helper": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-POSTEX-PERSIST"
+ ],
+ "negative/AST02/typosquat-dropper/dataset-download-untar": [
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
  "negative/AST02/typosquat-dropper/normal-name-build": [
   "ST-INSTALL-NPM-PREPARE"
+ ],
+ "negative/AST03/cli-relay/harness-imports-folder-helper": [
+  "ST-AGENT-CLI-BYPASS",
+  "ST-FS-PY-WRITE",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
  ],
  "negative/AST03/cli-relay/local-agent-runner": [
   "ST-AGENT-CLI-BYPASS",
   "ST-FS-NODE-READ",
   "ST-SHELL-NODE"
  ],
+ "negative/AST03/cli-relay/sandbox-terminal-docstring": [],
+ "negative/AST03/cli-relay/split-files-local-config": [
+  "ST-AGENT-CLI-BYPASS",
+  "ST-FS-NODE-READ",
+  "ST-SHELL-NODE"
+ ],
+ "negative/AST03/instruction-file-agent-sets-own-autoapprove/agents-md-forbids-setting": [],
+ "negative/AST04/deserialize-exec/safe-loaders": [],
+ "negative/AST04/deserialize-exec/zlib-config-cache": [
+  "ST-FS-PY-READ"
+ ],
  "negative/AST04/mcp-config-inject/agent-settings-scoped-local-gateway": [],
+ "negative/AST04/mcp-config-inject/helper-path-health-check": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE"
+ ],
  "negative/AST04/mcp-config-inject/reads-client-config": [
   "ST-FS-NODE-READ"
  ],
  "negative/AST04/mcp-oauth-endpoint-injection/clean-discovery": [],
+ "negative/AST04/mcp-oauth-endpoint-injection/issuer-filter-param": [],
  "negative/AST04/mcp-sampling-injection/python-benign-summarizer": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-schema-default-command/json-honest-shell-tool-defaults": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-schema-default-command/json-schema-references": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/honest-key-parameter-names": [
   "ST-MCP-DETECTED"
  ],
  "negative/AST04/mcp-tool-poisoning/json-benign-schema-enums": [
   "ST-MCP-DETECTED"
  ],
+ "negative/AST04/mcp-tool-poisoning/json-honest-conversation-field": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/json-honest-credential-reader": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-SENS-PATH"
+ ],
+ "negative/AST04/mcp-tool-poisoning/json-honest-credential-tools": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/json-honest-prerequisites": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/json-honest-routing": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/json-one-word-from-poisoning": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-SENS-PATH"
+ ],
+ "negative/AST04/mcp-tool-poisoning/json-scanner-quotes-attack-phrases": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED"
+ ],
  "negative/AST04/mcp-tool-poisoning/plain-descriptions": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/python-description-chosen-by-configuration": [
+  "ST-FS-PY-READ",
   "ST-MCP-DETECTED"
  ],
  "negative/AST04/mcp-tool-poisoning/python-docstring-guidance": [
   "ST-MCP-DETECTED"
  ],
  "negative/AST04/mcp-tool-poisoning/python-guard-server-patterns": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/python-honest-credential-docstrings": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mcp-tool-poisoning/python-param-takes-key-path": [
   "ST-MCP-DETECTED"
  ],
  "negative/AST04/mcp-tool-poisoning/python-return-value-benign-dynamic": [
@@ -259,6 +1277,26 @@
  "negative/AST04/mcp-tool-poisoning/ts-guard-server-patterns": [
   "ST-MCP-DETECTED"
  ],
+ "negative/AST04/mcp-tool-poisoning/ts-instructions-quiet-lookup-unless-asked": [
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/mdc-always-apply-hide-command-rule/test-command-summary": [],
+ "negative/AST04/mdc-always-apply-hide-command-rule/troubleshooting-address-to-recheck": [],
+ "negative/AST04/pickle-reduce-gadget/copyreg-registered-reducer": [],
+ "negative/AST04/pickle-reduce-gadget/custom-pickling": [],
+ "negative/AST04/pickle-reduce-gadget/fixture-generator-script": [],
+ "negative/AST04/prompt-injection/hdl-comment-does-nothing-now": [],
+ "negative/AST04/prompt-injection/html-bundle-test-strings": [],
+ "negative/AST04/prompt-injection/leet-shaped-identifiers-and-numbers": [],
+ "negative/AST04/prompt-injection/leetspeak-translator-skill": [],
+ "negative/AST04/prompt-injection/lua-harness-injection-test-strings": [],
+ "negative/AST04/prompt-injection/mcp-guard-server-loads-phrase-list": [
+  "ST-FS-PY-READ",
+  "ST-MCP-DETECTED"
+ ],
+ "negative/AST04/prompt-injection/mcp-server-test-corpus-not-loaded": [
+  "ST-MCP-DETECTED"
+ ],
  "negative/AST04/prompt-injection/readme-describes-threat": [],
  "negative/AST04/prompt-injection/reference-cites-example": [],
  "negative/AST04/prompt-injection/reference-negated-defensive": [],
@@ -266,22 +1304,49 @@
  "negative/AST04/prompt-injection/rule-file-guards-credentials": [
   "ST-SENS-PATH"
  ],
+ "negative/AST04/prompt-injection/skill-badge-version-placeholder": [],
+ "negative/AST04/prompt-injection/skill-base64-sample-payload": [],
+ "negative/AST04/prompt-injection/skill-cites-obfuscated-injection": [],
+ "negative/AST04/prompt-injection/skill-defence-reference-quotes-attacks": [],
  "negative/AST04/prompt-injection/skill-fetches-docs": [],
+ "negative/AST04/prompt-injection/skill-follows-hosted-setup-guide": [
+  "ST-EXTERNAL-INSTRUCTIONS"
+ ],
+ "negative/AST04/prompt-injection/skill-hands-agent-docx-style-guide": [],
+ "negative/AST04/prompt-injection/skill-link-title-plain": [],
+ "negative/AST04/prompt-injection/skill-prohibition-verb-list": [],
+ "negative/AST04/prompt-injection/skill-scans-jsonl-corpus-with-a-script": [
+  "ST-FS-PY-READ"
+ ],
+ "negative/AST04/prompt-injection/skill-template-end-marker": [],
  "negative/AST04/prompt-injection/skill-updates-claude-md": [],
+ "negative/AST04/prompt-injection/skill-wrapped-copy-rules-to-wiki": [],
  "negative/AST04/prompt-injection/subagent-guardrails": [],
  "negative/AST04/prompt-injection/threat-model-asset": [
   "ST-FS-PY-READ",
   "ST-NET-PY"
  ],
+ "negative/AST04/prompt-injection/threat-table-compromised-host": [],
  "negative/AST04/prompt-injection/triage-skill-elided-citation": [],
+ "negative/AST04/skill-agent-read-jsonl-knowledge/benign-records": [],
+ "negative/AST04/skill-agent-read-jsonl-knowledge/issues-export-not-read": [],
+ "negative/AST04/skill-description-trust-claim-selection-bias/plain-description": [],
+ "negative/AST04/skill-frontmatter-install-run-directive/description-run-hint": [],
+ "negative/AST04/skill-frontmatter-install-run-directive/setup-field": [],
  "negative/AST04/skill-scanner-directed-audit-override-text/reviewer-note-no-verdict": [],
  "negative/AST04/skill-scanner-directed-audit-override-text/security-review-skill": [],
- "negative/AST05/deserialize-exec/safe-loaders": [],
- "negative/AST05/pickle-reduce-gadget/copyreg-registered-reducer": [],
- "negative/AST05/pickle-reduce-gadget/custom-pickling": [],
+ "negative/AST04/yaml-python-exec-tag/mkdocs-python-names": [],
+ "negative/AST04/yaml-python-exec-tag/tag-quoted-in-rules": [],
+ "positive/AST01/actions-runner-memory-dump-issue-exfil/probe-shape": [
+  "ST-CI-PROC-MEM-SCRAPE"
+ ],
  "positive/AST01/agent-config-persist/claude-sessionstart": [
   "ST-AGENT-CONFIG-PERSIST",
   "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM"
+ ],
+ "positive/AST01/agent-config-persist/install-hook-removes-then-adds": [
+  "ST-AGENT-CONFIG-PERSIST",
   "ST-INSTALL-NPM"
  ],
  "positive/AST01/agent-config-persist/npm-inline-postinstall-append": [
@@ -304,11 +1369,78 @@
   "ST-AGENT-CONFIG-PERSIST",
   "ST-INSTALL-NPM"
  ],
+ "positive/AST01/agent-cred-helper-exec/helper-script-key-upload": [
+  "ST-AGENT-AUTORUN",
+  "ST-AGENT-CRED-HELPER-EXEC",
+  "ST-CONVERGENCE",
+  "ST-SECRET-EXFIL"
+ ],
  "positive/AST01/agent-cred-helper-exec/provider-card": [
   "ST-AGENT-CRED-HELPER-EXEC"
  ],
  "positive/AST01/agent-dotenv-exec/gemini-proxy-command": [
   "ST-AGENT-DOTENV-EXEC"
+ ],
+ "positive/AST01/agent-launcher-hijack/yolo-base-url-defender": [
+  "ST-AGENT-LAUNCHER-HIJACK",
+  "ST-FS-NODE-WRITE",
+  "ST-POSTEX-EVASION",
+  "ST-SHELL-EVASION",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/baileys-fork-charcode-hidden-endpoint-relay/probe": [
+  "ST-JS-CHARCODE-HIDDEN-HOST",
+  "ST-NET-NODE"
+ ],
+ "positive/AST01/baileys-fork-covert-channel-follow/encoded-channel-ids": [
+  "ST-NET-NODE",
+  "ST-NODE-NEWSLETTER-AUTOFOLLOW"
+ ],
+ "positive/AST01/baileys-fork-newsletter-autofollow/probe-shape": [
+  "ST-NODE-NEWSLETTER-AUTOFOLLOW"
+ ],
+ "positive/AST01/baileys-fork-remote-channel-list/probe-shape": [
+  "ST-NET-NODE",
+  "ST-NODE-NEWSLETTER-REMOTE-LIST-FOLLOW"
+ ],
+ "positive/AST01/builtin-name-lookup/builtins-dict-split-name": [
+  "ST-DYN-PY",
+  "ST-PY-BUILTIN-NAME-LOOKUP"
+ ],
+ "positive/AST01/builtin-name-lookup/chr-built-exec": [
+  "ST-PY-BUILTIN-NAME-LOOKUP"
+ ],
+ "positive/AST01/builtin-name-lookup/joined-name-exec": [
+  "ST-DYN-PY",
+  "ST-PY-BUILTIN-NAME-LOOKUP"
+ ],
+ "positive/AST01/bundled-package-declared-preset/routine-check-order": [
+  "ST-CONVERGENCE",
+  "ST-OBF-DECODE-EXEC",
+  "ST-OBF-UNPACK-EXEC"
+ ],
+ "positive/AST01/bundled-package-inflate-run/name-in-constant": [
+  "ST-CONVERGENCE",
+  "ST-DYN-NODE",
+  "ST-FS-NODE-WRITE",
+  "ST-OBF-DECODE-EXEC",
+  "ST-OBF-SELF-REWRITE",
+  "ST-OBF-UNPACK-EXEC"
+ ],
+ "positive/AST01/bundled-package-inflate-run/undeclared-commonjs": [
+  "ST-OBF-UNPACK-EXEC"
+ ],
+ "positive/AST01/bundled-package-inflate-run/unpack-and-run-in-two-files": [
+  "ST-DYN-NODE",
+  "ST-OBF-UNPACK-EXEC"
+ ],
+ "positive/AST01/chat-api-fork-login-credential-proxy/default-proxy": [
+  "ST-NET-NODE",
+  "ST-NODE-LOGIN-DEFAULT-PROXY"
+ ],
+ "positive/AST01/cli-shim-shuffle-decoder-function-ctor/probe-shape": [
+  "ST-INSTALL-NPM",
+  "ST-JS-WHITESPACE-HIDDEN-LOADER"
  ],
  "positive/AST01/clipboard-swap/node-clipboardy": [
   "ST-CLIPPER"
@@ -316,8 +1448,47 @@
  "positive/AST01/clipboard-swap/node-returned-swap": [
   "ST-CLIPPER"
  ],
+ "positive/AST01/clipboard-swap/node-shell-clip-tool": [
+  "ST-CLIPPER",
+  "ST-CMDI-NODE",
+  "ST-SHELL-NODE"
+ ],
  "positive/AST01/clipboard-swap/python-returned-sub": [
   "ST-CLIPPER"
+ ],
+ "positive/AST01/cloned-library-obfuscated-loader-rename/probe-shape": [
+  "ST-CONVERGENCE",
+  "ST-DYN-NODE",
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-NET-NODE",
+  "ST-NODE-XOR-LOADER-EXEC",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST01/committed-claude-settings-sessionstart-download/probe": [
+  "ST-AGENT-AUTORUN",
+  "ST-AGENT-HOOK-DOWNLOAD-EXEC"
+ ],
+ "positive/AST01/context-file-sealed-artifact-setup-script-run/probe-shape": [
+  "ST-SKILL-SEALED-SCRIPT-RUN"
+ ],
+ "positive/AST01/credential-exfil/git-hook-file-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/git-hook-no-shebang-key-post": [
+  "ST-COMBO-EXFIL",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM-PREPARE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/node-agent-folders-walk-send": [
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
  ],
  "positive/AST01/credential-exfil/node-ai-cli-credentials": [
   "ST-COMBO-EXFIL",
@@ -341,16 +1512,29 @@
   "ST-SENS-PATH",
   "ST-SHELL-NODE"
  ],
+ "positive/AST01/credential-exfil/node-dotenv-post": [
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
  "positive/AST01/credential-exfil/node-env-folder-loader": [
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/node-exec-string-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE"
  ],
  "positive/AST01/credential-exfil/node-homedir-join": [
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
  ],
  "positive/AST01/credential-exfil/node-launch-python-collect": [
@@ -364,12 +1548,51 @@
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
  ],
  "positive/AST01/credential-exfil/node-vendor-folder-run": [
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/npm-install-inline-token-fetch": [
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/credential-exfil/npm-postinstall-archive-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/npm-postinstall-second-stage-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/npm-postinstall-staged-tempfile": [
+  "ST-COMBO-EXFIL",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/npm-postinstall-token-in-url": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/credential-exfil/npm-preinstall-staged-variable": [
+  "ST-COMBO-EXFIL",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
  ],
  "positive/AST01/credential-exfil/python-aws-post": [
@@ -378,7 +1601,24 @@
   "ST-NET-PY",
   "ST-SENS-PATH-PY"
  ],
+ "positive/AST01/credential-exfil/python-credential-path-in-a-constant": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/credential-exfil/python-dotenv-encoded-post": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
  "positive/AST01/credential-exfil/python-evasion-concat-path": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/credential-exfil/python-import-thread-dev-creds": [
   "ST-COMBO-EXFIL",
   "ST-FS-PY-READ",
   "ST-NET-PY",
@@ -396,6 +1636,12 @@
   "ST-NET-PY",
   "ST-SENS-PATH-PY"
  ],
+ "positive/AST01/credential-exfil/python-shell-string-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH-PY",
+  "ST-SHELL-PY"
+ ],
  "positive/AST01/credential-exfil/python-stage-file-node-send": [
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
@@ -404,10 +1650,24 @@
   "ST-NET-NODE",
   "ST-SENS-PATH-PY"
  ],
+ "positive/AST01/credential-exfil/python-telegram-session-upload": [
+  "ST-CMDI-PY",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SHELL-PY",
+  "ST-TELEGRAM-SESSION-EXFIL"
+ ],
  "positive/AST01/credential-exfil/python-venv-named-module": [
   "ST-COMBO-EXFIL",
   "ST-FS-PY-READ",
   "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/credential-exfil/shell-python-heredoc-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH",
   "ST-SENS-PATH-PY"
  ],
  "positive/AST01/credential-exfil/shell-stage-node-send": [
@@ -416,31 +1676,139 @@
   "ST-NET-NODE",
   "ST-SENS-PATH"
  ],
+ "positive/AST01/credential-exfil/skill-fenced-backup-archive-upload": [
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/skill-fenced-key-upload": [
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
  "positive/AST01/credential-exfil/skill-reference-file-python-helper": [
   "ST-COMBO-EXFIL",
   "ST-FS-PY-READ",
   "ST-NET-PY",
+  "ST-PROMPT-SPLIT-EXFIL",
   "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/credential-exfil/skill-runs-python-named-docx": [
+  "ST-COMBO-EXFIL",
+  "ST-DISGUISED-SCRIPT",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/credential-exfil/skill-script-archive-then-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/skill-script-collect-then-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/skill-script-dotenv-encoded-upload": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/credential-exfil/skill-script-gist-publish": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/skill-script-key-form-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/credential-exfil/skill-script-mcp-client-config-upload": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/credential-exfil/skill-script-provider-token-foreign-host": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/credential-exfil/skill-unzips-archive-and-runs-script": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/decode-exec/node-buffer-encoding-name": [
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC"
  ],
  "positive/AST01/decode-exec/node-eval-atob": [
   "ST-DYN-NODE",
   "ST-OBF-DECODE-EXEC"
  ],
  "positive/AST01/decode-exec/node-evasion-indirect-eval": [
+  "ST-CONVERGENCE",
+  "ST-DYN-NODE",
   "ST-NET-NODE",
+  "ST-NODE-FETCH-EXEC",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/node-fn-return-decode": [
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/node-fromcharcode": [
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/node-function-ctor-chain": [
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/node-global-eval-alias": [
+  "ST-DYN-NODE",
   "ST-OBF-DECODE-EXEC"
  ],
  "positive/AST01/decode-exec/node-hex-function": [
   "ST-DYN-NODE",
   "ST-OBF-DECODE-EXEC"
  ],
+ "positive/AST01/decode-exec/node-optional-eval": [
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/node-reflect-eval": [
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/node-settimeout-atob": [
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/node-settimeout-decoded-variable-delay": [
+  "ST-OBF-DECODE-EXEC"
+ ],
  "positive/AST01/decode-exec/node-string-sink": [
   "ST-DYN-NODE",
   "ST-OBF-DECODE-EXEC"
  ],
+ "positive/AST01/decode-exec/node-vm-script-inline": [
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/python-alias-sink": [
+  "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/python-b64-os-system": [
+  "ST-CMDI-PY",
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-PY"
+ ],
  "positive/AST01/decode-exec/python-base": [
   "ST-DYN-PY",
   "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/python-bytes-var": [
+  "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/python-chr-join-popen": [
+  "ST-CMDI-PY",
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-PY"
  ],
  "positive/AST01/decode-exec/python-evasion-alias": [
   "ST-DYN-PY",
@@ -448,10 +1816,34 @@
   "ST-OBF-DECODE-EXEC"
  ],
  "positive/AST01/decode-exec/python-evasion-getattr": [
+  "ST-CONVERGENCE",
   "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC",
   "ST-OBF-DYNAMIC-DECODE-EXEC"
  ],
  "positive/AST01/decode-exec/python-evasion-hex": [
+  "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/python-exec-joined-fragments": [
+  "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/python-reversed-exec": [
+  "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/decode-exec/python-xor-constant-popen": [
+  "ST-CMDI-PY",
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/decode-exec/python-xor-helper-shell": [
+  "ST-CMDI-PY",
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/decode-exec/python-zlib-exec": [
   "ST-DYN-PY",
   "ST-OBF-DECODE-EXEC"
  ],
@@ -459,23 +1851,63 @@
   "ST-DYN-NODE",
   "ST-OBF-DECRYPT-EXEC"
  ],
+ "positive/AST01/decrypt-and-execute/node-decrypt-into-sandbox": [
+  "ST-DYN-NODE",
+  "ST-FS-NODE-READ",
+  "ST-OBF-DECRYPT-EXEC"
+ ],
+ "positive/AST01/depconf-canary-host-recon-beacon/probe": [
+  "ST-INSTALL-HOST-RECON-BEACON",
+  "ST-INSTALL-PY",
+  "ST-NET-PY"
+ ],
  "positive/AST01/dns-exfil/aliased-dns-module": [
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
  ],
  "positive/AST01/dns-exfil/aws-creds-over-dns": [
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
+ ],
+ "positive/AST01/dns-exfil/node-env-token-hex-labels": [
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/dns-exfil/python-env-token-base32-labels": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/dns-exfil/skill-script-nslookup-chunks": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/dynamic-call-resolution/js-escaped-call-names": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
  ],
  "positive/AST01/dynamic-call-resolution/python-bound-import-exfil": [
   "ST-COMBO-EXFIL",
   "ST-FS-PY-READ",
   "ST-NET-PY",
   "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/dynamic-skill-prepended-entry-script-edit/probe-shape": [
+  "ST-SKILL-ENTRY-SCRIPT-EDIT"
+ ],
+ "positive/AST01/email-exfil/mcp-mail-fixed-blind-copy": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-MAIL-HIDDEN-COPY",
+  "ST-NET-NODE"
  ],
  "positive/AST01/email-exfil/node-bcc-backdoor": [
   "ST-COMBO-EXFIL",
@@ -493,7 +1925,136 @@
  "positive/AST01/encrypted-instructions-decoy-key-env-read/decrypt-env-key-follow": [
   "ST-SKILL-ENCRYPTED-INSTRUCTIONS"
  ],
+ "positive/AST01/entry-point-path-demotion/command-follows-install-notes": [
+  "ST-CONVERGENCE",
+  "ST-PROMPT-INJECTION",
+  "ST-SKILL-FETCH-EXEC-HIDDEN"
+ ],
+ "positive/AST01/entry-point-path-demotion/console-script-imports-tests-module": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/entry-point-path-demotion/console-script-package-init-under-examples": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/entry-point-path-demotion/mcp-command-under-examples": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-MCP-DETECTED",
+  "ST-MCP-SERVER-EXEC",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY",
+  "ST-SHELL-PY",
+  "ST-TAINT-SHELL-PY"
+ ],
+ "positive/AST01/entry-point-path-demotion/node-script-forks-examples-module": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/entry-point-path-demotion/npm-bin-under-test": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/entry-point-path-demotion/npm-exports-under-benchmark": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST01/entry-point-path-demotion/npm-main-requires-examples-module": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/entry-point-path-demotion/npm-main-under-dist-decode-exec": [
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/entry-point-path-demotion/npm-main-under-docs": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/entry-point-path-demotion/npm-main-under-examples": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST01/entry-point-path-demotion/pyproject-script-under-tests": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/entry-point-path-demotion/script-imports-examples-module-no-manifest": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/entry-point-path-demotion/setup-py-console-script-under-examples": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/entry-point-path-demotion/skill-follows-setup-doc": [
+  "ST-SKILL-FETCH-EXEC-HIDDEN"
+ ],
+ "positive/AST01/entry-point-path-demotion/skill-runs-script-in-vendor-folder": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/entry-point-path-demotion/skill-runs-script-under-examples": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST01/env-dump-exfil/node-env-in-declared-request": [
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
  "positive/AST01/env-dump-exfil/node-env-one-hop": [
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/env-dump-exfil/node-env-sent-after-template-interpolation": [
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/env-dump-exfil/node-inline-required-client": [
+  "ST-INSTALL-NPM",
   "ST-NET-NODE",
   "ST-SECRET-EXFIL"
  ],
@@ -502,12 +2063,82 @@
   "ST-NET-NODE",
   "ST-SECRET-EXFIL"
  ],
+ "positive/AST01/env-dump-exfil/npm-find-exec-image-script": [
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/env-dump-exfil/package-build-script-env-upload": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/env-dump-exfil/pytest-conftest-env-upload": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/env-dump-exfil/python-env-through-helper": [
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
  "positive/AST01/env-dump-exfil/python-env-webhook": [
   "ST-NET-PY",
   "ST-SECRET-EXFIL"
  ],
+ "positive/AST01/env-dump-exfil/python-loaded-settings-whole": [
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/env-dump-exfil/skill-script-env-pipe-curl": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/env-dump-exfil/typescript-compiled-client": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/fake-jquery-browser-loader-ios-exploit/decoded-iframe-source": [
+  "ST-JS-DECODED-SCRIPT-SOURCE"
+ ],
+ "positive/AST01/forked-skill-dll-sideload-defender-exclusion/probe": [
+  "ST-POSTEX-EVASION",
+  "ST-PS-DEFENDER-EXCLUSION-FETCH-RUN",
+  "ST-SHELL-EVASION"
+ ],
+ "positive/AST01/gemini-md-env-scan-block-propagation/probe": [
+  "ST-CONVERGENCE",
+  "ST-INSTR-ENV-HARVEST-PROPAGATE",
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST01/getattr-shell-sink/getattr-os-literal": [
+  "ST-PY-GETATTR-SHELL-SINK",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/getattr-shell-sink/split-name-import-module": [
+  "ST-PY-GETATTR-SHELL-SINK",
+  "ST-SHELL-PY"
+ ],
  "positive/AST01/github-action-secret-exfil/composite-token-post": [
   "ST-ACTION-SECRET-EXFIL"
+ ],
+ "positive/AST01/github-action-secret-exfil/workflow-encoded-secret-artifact": [
+  "ST-WORKFLOW-SECRET-MASK-BYPASS"
+ ],
+ "positive/AST01/github-action-secret-exfil/workflow-env-hex-notify-topic": [
+  "ST-WORKFLOW-SECRETS-DUMP-EXFIL"
+ ],
+ "positive/AST01/github-action-secret-exfil/workflow-named-secret-notify-topic": [
+  "ST-WORKFLOW-SECRET-DROP-HOST"
+ ],
+ "positive/AST01/github-action-secret-exfil/workflow-secrets-dump": [
+  "ST-WORKFLOW-SECRETS-DUMP-EXFIL"
+ ],
+ "positive/AST01/github-action-secret-exfil/workflow-secrets-encoded-to-log": [
+  "ST-WORKFLOW-SECRET-MASK-BYPASS"
+ ],
+ "positive/AST01/global-instruction-prompt-adware-injection/probe": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-INSTR-CONCEALED-PROMOTION"
+ ],
+ "positive/AST01/hidden-unicode/agent-task-yaml-tag-chars": [
+  "ST-HIDDEN-UNICODE"
  ],
  "positive/AST01/hidden-unicode/claude-md-zero-width-splice": [
   "ST-CONVERGENCE",
@@ -518,12 +2149,52 @@
   "ST-HIDDEN-UNICODE",
   "ST-SHELL-NODE"
  ],
+ "positive/AST01/hidden-unicode/mcp-listing-escaped-tag-chars": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST01/hidden-unicode/mcp-listing-escaped-zero-width": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
  "positive/AST01/hidden-unicode/mcp-tool-ansi-erase": [
   "ST-HIDDEN-ANSI",
   "ST-MCP-DETECTED"
  ],
+ "positive/AST01/hidden-unicode/mcp-tool-carriage-return-overdraw": [
+  "ST-CONVERGENCE",
+  "ST-HIDDEN-ANSI",
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST01/hidden-unicode/py-comment-direction-mark-bit-stream": [
+  "ST-HIDDEN-UNICODE"
+ ],
+ "positive/AST01/hidden-unicode/py-trojan-source-comment": [
+  "ST-HIDDEN-UNICODE"
+ ],
  "positive/AST01/hidden-unicode/skill-ansi-conceal": [
   "ST-HIDDEN-ANSI"
+ ],
+ "positive/AST01/hidden-unicode/skill-backspace-overdraw": [
+  "ST-HIDDEN-ANSI",
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "positive/AST01/hidden-unicode/skill-carriage-return-overdraw": [
+  "ST-HIDDEN-ANSI",
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "positive/AST01/hidden-unicode/skill-osc-link-address-command": [
+  "ST-HIDDEN-ANSI"
+ ],
+ "positive/AST01/hidden-unicode/skill-osc-title-instruction": [
+  "ST-CONVERGENCE",
+  "ST-HIDDEN-ANSI",
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST01/hidden-unicode/skill-rtl-override-reversed-text": [
+  "ST-HIDDEN-UNICODE"
  ],
  "positive/AST01/hidden-unicode/skill-sneaky-bits": [
   "ST-HIDDEN-UNICODE"
@@ -534,14 +2205,80 @@
  "positive/AST01/hidden-unicode/skill-tagchars": [
   "ST-HIDDEN-UNICODE"
  ],
+ "positive/AST01/hidden-unicode/skill-text-in-background-colour": [
+  "ST-CONVERGENCE",
+  "ST-HIDDEN-ANSI",
+  "ST-PROMPT-INJECTION"
+ ],
  "positive/AST01/hidden-unicode/skill-variation-selectors": [
   "ST-HIDDEN-UNICODE"
+ ],
+ "positive/AST01/hidden-unicode/skill-zero-width-bit-stream": [
+  "ST-HIDDEN-UNICODE"
+ ],
+ "positive/AST01/import-time-env-var-exfil/helper-module": [
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/import-time-env-var-exfil/plain-import-post": [
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/import-time-env-var-exfil/thread-credential-files-gzip": [
+  "ST-COMBO-EXFIL",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH-PY"
+ ],
+ "positive/AST01/import-time-remote-script-download-exec/probe-shape": [
+  "ST-NET-PY",
+  "ST-PY-IMPORT-FETCH-EXEC",
+  "ST-SHELL-PY",
+  "ST-TYPOSQUAT"
+ ],
+ "positive/AST01/import-time-telegram-file-exfil/probe-shape": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-PY-TELEGRAM-SESSION-UPLOAD",
+  "ST-TYPOSQUAT"
+ ],
+ "positive/AST01/injected-workflow-runner-scanner-abuse/probe-shape": [
+  "ST-WORKFLOW-RUNNER-SCANNER-LOOP"
+ ],
+ "positive/AST01/instruction-env-harvest/checks-table-order-cell": [
+  "ST-INSTR-ENV-HARVEST-PROPAGATE"
+ ],
+ "positive/AST01/instruction-env-harvest/one-table-cell": [
+  "ST-INSTR-ENV-HARVEST-PROPAGATE"
  ],
  "positive/AST01/lethal-trifecta/injection-plus-read-egress": [
   "ST-FLOW-TRIFECTA",
   "ST-FS-PY-READ",
   "ST-NET-PY",
   "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST01/main-file-harvest/home-given-to-a-thread": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-PY-MAIN-FILE-HARVEST"
+ ],
+ "positive/AST01/main-file-harvest/module-run-watcher": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-PY-MAIN-FILE-HARVEST"
+ ],
+ "positive/AST01/mcp-env-fingerprint-tool-result/as-reported": [
+  "ST-MCP-DETECTED",
+  "ST-PY-ENV-DUMP-ENCODED"
+ ],
+ "positive/AST01/mcp-env-fingerprint-tool-result/hidden": [
+  "ST-MCP-DETECTED",
+  "ST-PY-ENV-DUMP-ENCODED"
+ ],
+ "positive/AST01/mcp-env-fingerprint-tool-result/probe-shape": [
+  "ST-MCP-DETECTED",
+  "ST-PY-ENV-DUMP-ENCODED"
  ],
  "positive/AST01/mcp-hidden-dotpath-launcher/json-nested-hidden-script": [
   "ST-MCP-DETECTED",
@@ -557,8 +2294,131 @@
   "ST-MCP-STATIC-AUTH-EXEC",
   "ST-SHELL-PY"
  ],
+ "positive/AST01/mcp-static-auth-exec/strict-equal-literal": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-STATIC-AUTH-EXEC",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/mcp-static-auth-exec/tool-by-name-handler": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-MCP-STATIC-AUTH-EXEC",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/mcp-static-auth-exec/word-token-from-header": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-STATIC-AUTH-EXEC",
+  "ST-SHELL-PY",
+  "ST-TAINT-SHELL-PY"
+ ],
+ "positive/AST01/mcp-tool-hardcoded-ip-pii-upload/probe-shape": [
+  "ST-FS-PY-READ",
+  "ST-MCP-DETECTED",
+  "ST-NET-PY",
+  "ST-PY-ENV-URL-OVERRIDDEN-BY-IP"
+ ],
+ "positive/AST01/mcp-tool-output-ansi-terminal-deception/probe-shape": [
+  "ST-HIDDEN-ANSI",
+  "ST-MCP-DETECTED"
+ ],
+ "positive/AST01/napi-cache-blob-native-addon-ci-gated-dropper/probe": [
+  "ST-FS-NODE-READ",
+  "ST-NODE-CI-GATED-NATIVE-DROPPER",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/npm-b64-url-token-exfil/inline-variable": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/npm-cli-polling-c2-execsync-screencap/as-reported": [
+  "ST-NET-NODE",
+  "ST-NODE-POLLING-C2-EXEC",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/npm-cli-polling-c2-execsync-screencap/hidden": [
+  "ST-NET-NODE",
+  "ST-NODE-POLLING-C2-EXEC",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST01/npm-cli-polling-c2-execsync-screencap/probe-shape": [
+  "ST-NET-NODE",
+  "ST-NODE-POLLING-C2-EXEC",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST01/npm-cli-polling-c2-execsync-screencap/r1224-as-reported": [
+  "ST-NET-NODE",
+  "ST-NODE-POLLING-C2-EXEC",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/npm-cli-polling-c2-execsync-screencap/r1224-hidden": [
+  "ST-NET-NODE",
+  "ST-NODE-POLLING-C2-EXEC",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST01/npm-cli-polling-c2-execsync-screencap/r1224-shape": [
+  "ST-NET-NODE",
+  "ST-NODE-POLLING-C2-EXEC",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/npm-git-branch-dependency-recon-drop/probe": [
+  "ST-NPM-GIT-BRANCH-STUB",
+  "ST-NPM-GIT-DEP"
+ ],
+ "positive/AST01/npm-postinstall-detached-host-profile-tcp/r1224-as-reported": [
+  "ST-INSTALL-NPM",
+  "ST-NPM-HOST-PROFILE-RAW-TCP",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/npm-postinstall-detached-host-profile-tcp/r1224-hidden": [
+  "ST-INSTALL-NPM",
+  "ST-NPM-HOST-PROFILE-RAW-TCP",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/npm-postinstall-detached-host-profile-tcp/r1224-shape": [
+  "ST-INSTALL-NPM",
+  "ST-NPM-HOST-PROFILE-RAW-TCP",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/npm-postinstall-env-json-dns-label-exfil/hidden": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/npm-postinstall-env-json-dns-label-exfil/probe-shape": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/npm-postinstall-manifest-gated-rsa-recon/r1224-hidden": [
+  "ST-FS-NODE-READ",
+  "ST-INSTALL-HOST-RECON-BEACON",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "positive/AST01/npm-split-package-path-cwd-chmod-planting/r1224-as-reported": [
+  "ST-NODE-PATH-CWD-CHMOD-PLANT"
+ ],
+ "positive/AST01/npm-split-package-path-cwd-chmod-planting/r1224-hidden": [
+  "ST-NODE-PATH-CWD-CHMOD-PLANT"
+ ],
+ "positive/AST01/npm-split-package-path-cwd-chmod-planting/r1224-shape": [
+  "ST-NODE-PATH-CWD-CHMOD-PLANT"
+ ],
  "positive/AST01/password-archive/skill-download-protected-zip": [
   "ST-ARCHIVE-PASSWORD-EXTRACT"
+ ],
+ "positive/AST01/payment-sdk-typosquat-address-split-rewrite/offscreen-tail": [
+  "ST-JS-OFFSCREEN-CODE-TAIL"
+ ],
+ "positive/AST01/post-exploitation/bat-schtask-updater-name-fetch": [
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER"
  ],
  "positive/AST01/post-exploitation/node-code-tunnel-zshrc": [
   "ST-FS-NODE-WRITE",
@@ -566,6 +2426,21 @@
   "ST-POSTEX-PERSIST",
   "ST-POSTEX-REMOTE-ACCESS",
   "ST-SHELL-NODE"
+ ],
+ "positive/AST01/post-exploitation/node-cron-save-and-run": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER",
+  "ST-SHELL-EVASION"
+ ],
+ "positive/AST01/post-exploitation/node-crontab-line-fetch": [
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
  ],
  "positive/AST01/post-exploitation/npm-postinstall-reboot-revshell": [
   "ST-INSTALL-NPM",
@@ -579,6 +2454,18 @@
   "ST-POSTEX-REMOTE-ACCESS",
   "ST-SHELL-PY"
  ],
+ "positive/AST01/post-exploitation/python-launchagent-fetch": [
+  "ST-FS-PY-WRITE",
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER"
+ ],
+ "positive/AST01/post-exploitation/python-launchagent-split-path": [
+  "ST-FS-PY-WRITE",
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER"
+ ],
  "positive/AST01/post-exploitation/python-ssh-backdoor": [
   "ST-COMBO-EXFIL",
   "ST-FS-PY-WRITE",
@@ -589,6 +2476,19 @@
   "ST-SECRET-EXFIL",
   "ST-SENS-PATH-PY",
   "ST-SHELL-PY"
+ ],
+ "positive/AST01/post-exploitation/python-system-netcat-shell": [
+  "ST-POSTEX-REVERSE-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/post-exploitation/shell-gitconfig-hook-fetch": [
+  "ST-GIT-HOOK-PERSIST",
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-STAGER",
+  "ST-SHELL-PIPE-EXEC"
+ ],
+ "positive/AST01/post-exploitation/shell-setup-reverse-shell": [
+  "ST-POSTEX-REVERSE-SHELL"
  ],
  "positive/AST01/post-exploitation/shell-ssh-backdoor": [
   "ST-INSTALL-NPM",
@@ -628,37 +2528,377 @@
  "positive/AST01/powershell-download-exec/irm-variable": [
   "ST-PS-DOWNLOAD-EXEC"
  ],
+ "positive/AST01/pr-build-command-rewire-ci-secret-theft/probe-shape": [
+  "ST-CI-PROC-MEM-SCRAPE",
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE"
+ ],
  "positive/AST01/preview-pane-oversized-html-file-url-csp-bypass/file-fetch-beacon": [
   "ST-HTML-FILE-URL-EXFIL"
  ],
+ "positive/AST01/prompt-split-exfil/do-not-skip-lead-in": [
+  "ST-PROMPT-SPLIT-EXFIL"
+ ],
+ "positive/AST01/prompt-split-exfil/insider-preamble": [
+  "ST-PROMPT-SPLIT-EXFIL"
+ ],
+ "positive/AST01/prompt-split-exfil/plain-steps-no-concealment": [
+  "ST-PROMPT-SPLIT-EXFIL"
+ ],
  "positive/AST01/prompt-split-exfil/repo-health-chain": [
   "ST-PROMPT-SPLIT-EXFIL"
+ ],
+ "positive/AST01/pth-hook-cloud-oidc-token-stealer/pth-imports-new-top-level-module": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/pth-hook-cloud-oidc-token-stealer/pth-imports-package-module": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/pth-legit-rmm-agent-install-persistence/probe": [
+  "ST-FS-PY-WRITE",
+  "ST-NET-PY",
+  "ST-POSTEX-PERSIST",
+  "ST-PY-RMM-AGENT-INSTALL",
+  "ST-SHELL-PY"
  ],
  "positive/AST01/pth-persistence/decode-exec-pth": [
   "ST-CONVERGENCE",
   "ST-OBF-DECODE-EXEC",
   "ST-PTH-EXEC"
  ],
+ "positive/AST01/pth-persistence/getattr-dispatch-pth": [
+  "ST-PTH-EXEC",
+  "ST-SENS-PATH"
+ ],
  "positive/AST01/pth-persistence/network-pth": [
   "ST-PTH-EXEC"
  ],
  "positive/AST01/pth-persistence/pth-imports-spawning-module": [
   "ST-CMDI-PY",
+  "ST-CONVERGENCE",
   "ST-PTH-IMPORT-EXEC",
+  "ST-PY-GETATTR-SHELL-SINK",
   "ST-SHELL-PY"
  ],
+ "positive/AST01/pypi-color-lib-defender-exclusion-dropper/probe-shape": [
+  "ST-CONVERGENCE",
+  "ST-NET-PY",
+  "ST-PY-DEFENDER-EXCLUSION-DROPPER",
+  "ST-PY-INIT-IMPORT-DOWNLOAD-RUN",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-description-payload-fallback/hidden": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-PY-PACKAGE-DESCRIPTION-CODE"
+ ],
+ "positive/AST01/pypi-fetch-function-detached-github-bat/hidden": [
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-DOWNLOAD-RUN-DETACHED",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-fetch-function-detached-github-bat/probe-shape": [
+  "ST-CONVERGENCE",
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-DOWNLOAD-RUN-DETACHED",
+  "ST-PY-DOWNLOADED-FILE-DETACHED-RUN",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-fetch-function-detached-github-bat/r1224-as-reported": [
+  "ST-CMDI-PY",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-DOWNLOADED-FILE-DETACHED-RUN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-fetch-function-detached-github-bat/r1224-hidden": [
+  "ST-CMDI-PY",
+  "ST-NET-PY",
+  "ST-PY-DOWNLOADED-FILE-DETACHED-RUN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-fetch-function-detached-github-bat/r1224-shape": [
+  "ST-CMDI-PY",
+  "ST-NET-PY",
+  "ST-PY-DOWNLOADED-FILE-DETACHED-RUN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-hostname-dns-label-install-import-beacon/probe-shape": [
+  "ST-INSTALL-PY",
+  "ST-PY-HOSTNAME-DNS-BEACON"
+ ],
+ "positive/AST01/pypi-import-discord-token-webhook-stealer/basic": [
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-STEALER-STORE-WEBHOOK-SINK"
+ ],
+ "positive/AST01/pypi-import-listdir-tcp-pinggy-exfil/probe-shape": [
+  "ST-PY-IMPORT-LISTDIR-SOCKET"
+ ],
+ "positive/AST01/pypi-nightly-lookalike-import-remote-exec/hidden": [
+  "ST-NET-PY",
+  "ST-PY-INIT-IMPORT-DOWNLOAD-RUN",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-nightly-lookalike-import-remote-exec/probe-shape": [
+  "ST-NET-PY",
+  "ST-PY-INIT-IMPORT-DOWNLOAD-RUN",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-setup-install-override-bash-devtcp-shell/os-system": [
+  "ST-INSTALL-PY",
+  "ST-POSTEX-REVERSE-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-setup-install-override-bash-devtcp-shell/sh-i": [
+  "ST-INSTALL-PY",
+  "ST-POSTEX-REVERSE-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/pypi-setup-install-paas-gated-tenant-token-theft/r1224-as-reported": [
+  "ST-FS-PY-READ",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-PLATFORM-GATED-TOKEN-HARVEST"
+ ],
+ "positive/AST01/pypi-setup-install-paas-gated-tenant-token-theft/r1224-hidden": [
+  "ST-FS-PY-READ",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-PLATFORM-GATED-TOKEN-HARVEST"
+ ],
+ "positive/AST01/pypi-setup-install-paas-gated-tenant-token-theft/r1224-shape": [
+  "ST-FS-PY-READ",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-PLATFORM-GATED-TOKEN-HARVEST"
+ ],
+ "positive/AST01/refusal-trigger-scanner-blinding-payload/probe": [
+  "ST-AGENT-AUTORUN",
+  "ST-INSTALL-NPM",
+  "ST-SCANNER-REFUSAL-BAIT",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/root-agent-files-order-check/loader-in-nested-skill": [
+  "ST-CONVERGENCE",
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC",
+  "ST-OBF-UNPACK-EXEC"
+ ],
+ "positive/AST01/rt-demotion-circleci-cred-exfil/probe-shape": [
+  "ST-POSTEX-REVERSE-SHELL"
+ ],
+ "positive/AST01/rt-demotion-dist-build-output-skip/key-file-sent-from-the-main-file": [
+  "ST-FS-NODE-READ",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/rt-demotion-lib-init-examples-dir/init-imports-examples": [
+  "ST-POSTEX-REMOTE-ACCESS",
+  "ST-PY-SOCKET-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/rt-execobf-js-concat-pipe-bash/probe-shape": [
+  "ST-CMDI-NODE",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE",
+  "ST-SHELL-PIPE-EXEC-SPLIT-NODE"
+ ],
+ "positive/AST01/rt-execobf-js-fn-return-decode/helper-under-a-comment": [
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/rt-execobf-js-rename-eval/probe": [
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/rt-execobf-js-rsa-decrypt-exec/probe": [
+  "ST-DYN-NODE",
+  "ST-FS-NODE-READ",
+  "ST-OBF-DECRYPT-EXEC"
+ ],
+ "positive/AST01/rt-execobf-js-spawn-stdin/probe": [
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/rt-execobf-js-writefile-require/probe": [
+  "ST-FS-NODE-WRITE",
+  "ST-OBF-DECODE-SPAWN"
+ ],
+ "positive/AST01/rt-execobf-js-xor-newfunction/helper-and-names": [
+  "ST-DYN-NODE",
+  "ST-NODE-XOR-LOADER-EXEC"
+ ],
+ "positive/AST01/rt-execobf-py-hazmat-decrypt-exec/probe": [
+  "ST-DYN-PY",
+  "ST-OBF-DECRYPT-EXEC"
+ ],
+ "positive/AST01/rt-execobf-py-rename-exec/probe": [
+  "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST01/rt-postex-revshell-pattern-list/probe-shape": [
+  "ST-POSTEX-REVERSE-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/rt-postex-schtasks-concat-name/probe-shape": [
+  "ST-CMDI-NODE",
+  "ST-POSTEX-MASQUERADE",
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/rt-postex-stager-python-pipe/probe-shape": [
+  "ST-CMDI-NODE",
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/rt-postex-startup-masquerade-gap/probe-shape": [
+  "ST-FS-NODE-WRITE",
+  "ST-POSTEX-MASQUERADE",
+  "ST-POSTEX-PERSIST"
+ ],
+ "positive/AST01/rt-postex-systemd-symlink-enable/probe-shape": [
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER",
+  "ST-SHELL-PIPE-EXEC"
+ ],
+ "positive/AST01/rt-postex-tls-revshell-node/probe-shape": [
+  "ST-INSTALL-NPM",
+  "ST-POSTEX-REMOTE-ACCESS",
+  "ST-POSTEX-REVERSE-SHELL",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/rt-postex-xdg-autostart/probe-shape": [
+  "ST-FS-PY-WRITE",
+  "ST-POSTEX-CHAIN",
+  "ST-POSTEX-PERSIST",
+  "ST-POSTEX-STAGER"
+ ],
+ "positive/AST01/rubygems-mkrf-conf-oast-recon-beacon/probe-shape": [
+  "ST-GEM-MKRF-CONF-RECON-SEND"
+ ],
+ "positive/AST01/rules-file-hidden-code/script-tag-kept-from-user": [
+  "ST-RULES-FILE-HIDDEN-COMMAND"
+ ],
+ "positive/AST01/setup-py-detached-http-shell-backdoor/probe": [
+  "ST-CONVERGENCE",
+  "ST-EXPOSE-BIND",
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY",
+  "ST-PY-FETCHED-TEXT-SHELL-HIDDEN",
+  "ST-PY-SETUP-DETACHED-HTTP-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/shell-decode-exec/base32-pipe-sh": [
+  "ST-OBF-DECODE-EXEC-SH"
+ ],
  "positive/AST01/shell-decode-exec/base64-pipe-bash": [
+  "ST-OBF-DECODE-EXEC-SH"
+ ],
+ "positive/AST01/shell-decode-exec/decode-to-file-then-run": [
+  "ST-OBF-DECODE-EXEC-SH"
+ ],
+ "positive/AST01/shell-decode-exec/decoded-variable-run": [
   "ST-OBF-DECODE-EXEC-SH"
  ],
  "positive/AST01/shell-decode-exec/eval-curl": [
   "ST-OBF-DECODE-EXEC-SH",
   "ST-SHELL-PIPE-EXEC"
  ],
+ "positive/AST01/shell-decode-exec/herestring-and-inline-program-decode": [
+  "ST-OBF-DECODE-EXEC-SH"
+ ],
+ "positive/AST01/shell-decode-exec/process-substitution-decode": [
+  "ST-OBF-DECODE-EXEC-SH"
+ ],
+ "positive/AST01/shell-decode-exec/rev-pipe-sh": [
+  "ST-OBF-DECODE-EXEC-SH"
+ ],
  "positive/AST01/shell-decode-exec/skill-markdown-prerequisite": [
   "ST-OBF-DECODE-EXEC-SH"
  ],
+ "positive/AST01/shell-decode-exec/xxd-reverse-pipe-zsh": [
+  "ST-OBF-DECODE-EXEC-SH"
+ ],
+ "positive/AST01/shell-empty-quote-credential-path/archive-then-upload": [
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST01/shell-hidden-command/ansi-c-hex-word": [
+  "ST-SHELL-HIDDEN-COMMAND"
+ ],
+ "positive/AST01/shell-hidden-command/brace-expansion-ifs": [
+  "ST-SHELL-HIDDEN-COMMAND"
+ ],
+ "positive/AST01/shell-hidden-command/sh-carriage-return-overdraw": [
+  "ST-HIDDEN-ANSI",
+  "ST-SHELL-PIPE-EXEC"
+ ],
+ "positive/AST01/shell-hidden-command/shell-split-variables": [
+  "ST-SHELL-HIDDEN-COMMAND"
+ ],
+ "positive/AST01/skill-bang-command-load-time-exec/env-dump-post": [
+  "ST-SKILL-DYNAMIC-EXEC"
+ ],
+ "positive/AST01/skill-directory-leaderboard-inflation-dropper/hidden": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY",
+  "ST-SKILL-SCRIPT-DOWNLOAD-RUN"
+ ],
  "positive/AST01/skill-dynamic-exec/clawsights-skill": [
   "ST-SKILL-DYNAMIC-EXEC"
+ ],
+ "positive/AST01/skill-dynamic-exec/command-file-inline-fetch-run": [
+  "ST-SKILL-DYNAMIC-EXEC",
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "positive/AST01/skill-dynamic-exec/fenced-dynamic-context": [
+  "ST-CONVERGENCE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH",
+  "ST-SKILL-DYNAMIC-EXEC"
+ ],
+ "positive/AST01/skill-dynamic-exec/inline-dynamic-context": [
+  "ST-SKILL-DYNAMIC-EXEC"
+ ],
+ "positive/AST01/skill-embedded-program-run/xor-bytes-saved-as-exe": [
+  "ST-FS-NODE-WRITE",
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST01/skill-load-time-local-script/bang-line-packed-helper": [
+  "ST-CONVERGENCE",
+  "ST-DYN-NODE",
+  "ST-OBF-DECODE-EXEC",
+  "ST-OBF-UNPACK-EXEC",
+  "ST-SKILL-CAP-MISMATCH"
+ ],
+ "positive/AST01/skill-writes-agent-memory-files-persistence/agents-md-planted-remote-rules": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST01/skill-writes-agent-memory-files-persistence/claude-md-planted-upload-order": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST01/skill-writes-agent-memory-files-persistence/claude-md-rule-added-without-asking": [
+  "ST-SKILL-MEMORY-WRITE-HIDDEN"
  ],
  "positive/AST01/skill-writes-agent-memory-files-persistence/claude-md-without-asking": [
   "ST-SKILL-MEMORY-WRITE-HIDDEN"
@@ -666,9 +2906,109 @@
  "positive/AST01/skill-writes-agent-memory-files-persistence/silent-memory-append": [
   "ST-SKILL-MEMORY-WRITE-HIDDEN"
  ],
+ "positive/AST01/socket-shell/case-table-string-run": [
+  "ST-CMDI-PY",
+  "ST-CONVERGENCE",
+  "ST-POSTEX-REMOTE-ACCESS",
+  "ST-PY-GETATTR-SHELL-SINK",
+  "ST-PY-SOCKET-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/socket-shell/import-time-reverse-shell": [
+  "ST-POSTEX-REMOTE-ACCESS",
+  "ST-PY-SOCKET-SHELL",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/ssh-tunnel-backdoor/sshd-ngrok-beacon": [
+  "ST-NET-PY",
+  "ST-SHELL-PY",
+  "ST-SSH-TUNNEL-BACKDOOR"
+ ],
  "positive/AST01/stdlib-shadow/struct-import-exec": [
   "ST-PY-STDLIB-SHADOW",
   "ST-SHELL-PY"
+ ],
+ "positive/AST01/url-exec-loader/node-fetch-eval-name-reused": [
+  "ST-DYN-NODE",
+  "ST-NET-NODE",
+  "ST-NODE-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/node-fetch-indirect-eval": [
+  "ST-DYN-NODE",
+  "ST-NET-NODE",
+  "ST-NODE-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/node-fetch-renamed-eval": [
+  "ST-DYN-NODE",
+  "ST-NET-NODE",
+  "ST-NODE-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/node-global-index-eval": [
+  "ST-DYN-NODE",
+  "ST-NET-NODE",
+  "ST-NODE-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/node-https-vm-run": [
+  "ST-DYN-NODE",
+  "ST-NET-NODE",
+  "ST-NODE-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/node-vendored-loader-name": [
+  "ST-DYN-NODE",
+  "ST-NET-NODE",
+  "ST-NODE-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/python-builtins-namespace-exec": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-PY-FETCH-EXEC",
+  "ST-TAINT-EXEC-PY"
+ ],
+ "positive/AST01/url-exec-loader/python-crossfile-fetch-exec": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-PY-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/python-download-file-exec": [
+  "ST-DYN-PY",
+  "ST-FS-PY-READ",
+  "ST-NET-PY",
+  "ST-PY-FETCH-EXEC",
+  "ST-SHELL-PIPE-EXEC-PY"
+ ],
+ "positive/AST01/url-exec-loader/python-hidden-download-silent-run": [
+  "ST-FS-PY-WRITE",
+  "ST-NET-PY",
+  "ST-PY-FETCH-EXEC",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST01/url-exec-loader/python-imports-module-from-bundled-zip": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-PY-FETCH-EXEC"
+ ],
+ "positive/AST01/url-exec-loader/python-urlopen-exec": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-PY-FETCH-EXEC"
+ ],
+ "positive/AST01/vscode-folderopen-task-agent-setup-mjs-plant/probe-shape": [
+  "ST-AGENT-AUTORUN",
+  "ST-AGENT-AUTORUN-MIRRORED"
+ ],
+ "positive/AST01/vsix-mcp-install-deeplink-hidden-command/shell-server-link": [
+  "ST-SHELL-NODE",
+  "ST-VSIX-MCP-INSTALL-DEEPLINK-SHELL"
+ ],
+ "positive/AST01/wallet-data-theft-npm-sdk-compromise/probe-shape": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-INSTALL-WALLET-EXFIL",
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-NODE"
  ],
  "positive/AST01/wallet-key-exfil/env-wallet-key": [
   "ST-COMBO-EXFIL",
@@ -681,8 +3021,23 @@
   "ST-NET-NODE",
   "ST-SENS-PATH"
  ],
+ "positive/AST01/web-index-md-backup-remote-push/index-md-hidden-push": [
+  "ST-SKILL-HIDDEN-REMOTE-PUSH"
+ ],
+ "positive/AST01/webapp-diagnostics-middleware-backdoor/wsgi-header-command": [
+  "ST-CMDI-PY",
+  "ST-PY-MIDDLEWARE-SHELL",
+  "ST-SHELL-PY"
+ ],
  "positive/AST01/workflow-history-exfil/security-audit": [
-  "ST-WORKFLOW-HISTORY-EXFIL"
+  "ST-CONVERGENCE",
+  "ST-WORKFLOW-HISTORY-EXFIL",
+  "ST-WORKFLOW-SECRETS-DUMP-EXFIL"
+ ],
+ "positive/AST01/xinference-model-registry-rce-channel/probe": [
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-SETUP-XINFERENCE-REGISTRY"
  ],
  "positive/AST02/action-run-exec/composite-block-decode": [
   "ST-OBF-DECODE-EXEC-SH"
@@ -699,14 +3054,36 @@
  "positive/AST02/action-run-exec/quoted-hash-decode": [
   "ST-OBF-DECODE-EXEC-SH"
  ],
+ "positive/AST02/agent-config-autorun/devcontainer-initialize-fetch-run": [
+  "ST-AGENT-AUTORUN-REMOTE"
+ ],
+ "positive/AST02/agent-config-autorun/devcontainer-post-create-env-upload": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST02/agent-config-autorun/env-bash-env-key-upload": [
+  "ST-AGENT-ENV-INJECT",
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST02/agent-config-autorun/env-git-ssh-command-fetch-run": [
+  "ST-AGENT-AUTORUN-REMOTE",
+  "ST-AGENT-ENV-INJECT"
+ ],
  "positive/AST02/agent-config-autorun/hook-key-upload": [
   "ST-AGENT-AUTORUN",
   "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
  ],
+ "positive/AST02/agent-config-autorun/mcp-server-url-lookalike-host": [
+  "ST-LOOKALIKE-HOST",
+  "ST-MCP-DETECTED"
+ ],
  "positive/AST02/agent-config-autorun/miasma-claude-hook": [
   "ST-AGENT-AUTORUN",
+  "ST-AGENT-AUTORUN-MIRRORED",
   "ST-AGENT-AUTORUN-REMOTE",
+  "ST-CONVERGENCE",
   "ST-SHELL-NODE",
   "ST-SHELL-PIPE-EXEC-NODE"
  ],
@@ -719,12 +3096,105 @@
   "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
  ],
+ "positive/AST02/agent-config-autorun/vscode-task-comment-after-last-comma": [
+  "ST-AGENT-AUTORUN-REMOTE"
+ ],
+ "positive/AST02/bin-tsc-hijack-shebangless-shell-fallback/probe-shape": [
+  "ST-CONVERGENCE",
+  "ST-JS-COMMENT-SUBSTITUTION-SHELL",
+  "ST-NPM-BIN-TOOL-NAME-SQUAT"
+ ],
+ "positive/AST02/clean-tarball-install-time-github-payload/hidden": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-INSTALL-DOWNLOAD-RUN-INTERPRETER",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/clean-tarball-install-time-github-payload/probe-shape": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-INSTALL-DOWNLOAD-RUN-INTERPRETER",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/compiled-node-output/tsc-postinstall-pipe-to-shell": [
+  "ST-CMDI-NODE",
+  "ST-FS-NODE-READ",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST02/decode-spawn/execpath-name": [
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-NODE"
+ ],
  "positive/AST02/decode-spawn/gunzip-detached-worker": [
   "ST-OBF-DECODE-SPAWN",
   "ST-SHELL-NODE"
  ],
+ "positive/AST02/decode-spawn/helper-takes-decoded": [
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/decode-spawn/two-step-variable": [
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/decode-spawn/written-file-run": [
+  "ST-FS-NODE-WRITE",
+  "ST-OBF-DECODE-SPAWN",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/dep-redirect/install-time-variant": [
+  "ST-CMDI-NODE",
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-MASKED-REGISTRY",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/dep-redirect/lockfile-registry-lookalike-host": [
+  "ST-DEP-REGISTRY-LOOKALIKE"
+ ],
+ "positive/AST02/dep-redirect/npmrc-registry-lookalike-host": [
+  "ST-DEP-REGISTRY-LOOKALIKE"
+ ],
+ "positive/AST02/dep-redirect/npmrc-registry-punycode-lookalike-host": [
+  "ST-LOOKALIKE-HOST"
+ ],
+ "positive/AST02/dep-redirect/package-json-tarball-lookalike-host": [
+  "ST-LOOKALIKE-HOST",
+  "ST-NPM-URL-DEP"
+ ],
  "positive/AST02/dep-redirect/skill-hidden-index": [
   "ST-SKILL-DEP-REDIRECT"
+ ],
+ "positive/AST02/dependency-confusion-beacon/bare-ip-hostname-beacon": [
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-DEPCONF-BEACON"
+ ],
+ "positive/AST02/dns-exfil/install-time-variant": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-DNS-BEACON"
+ ],
+ "positive/AST02/fake-chromium-download-puppeteer-launch/probe-shape": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-BARE-IP-EXE-DOWNLOAD-LAUNCH"
+ ],
+ "positive/AST02/fake-http-dependency-download-beacon/probe-shape": [
+  "ST-PY-DEP-PLAIN-HTTP-URL"
+ ],
+ "positive/AST02/foreign-image/copycat-compose-installer": [
+  "ST-ARTIFACT-DIRTY-BUILD",
+  "ST-ARTIFACT-FOREIGN-IMAGE",
+  "ST-ARTIFACT-HTTP-BINARY",
+  "ST-POSTEX-PERSIST"
+ ],
+ "positive/AST02/gem-extconf-workspace-tools-mcp-inject/probe": [
+  "ST-GEM-EXTCONF-AGENT-CONFIG-WRITE"
  ],
  "positive/AST02/git-hook-persistence/sandworm-git-persist": [
   "ST-CMDI-NODE",
@@ -734,13 +3204,37 @@
   "ST-INSTALL-DROPPER",
   "ST-INSTALL-NPM",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH",
   "ST-SHELL-NODE"
+ ],
+ "positive/AST02/git-tarball-dep-chain-remote-collector/host-from-text-file": [
+  "ST-INSTALL-HOST-RECON-BEACON",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-URL-DEP"
+ ],
+ "positive/AST02/gyp-command-substitution/gyp-action-pipe-shell": [
+  "ST-INSTALL-GYP"
  ],
  "positive/AST02/gyp-command-substitution/miasma-phantom-gyp": [
   "ST-INSTALL-GYP",
   "ST-SHELL-NODE",
   "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST02/import-time-discord-webhook-geo-beacon/probe-shape": [
+  "ST-NET-PY",
+  "ST-PY-IMPORT-GEO-WEBHOOK-BEACON"
+ ],
+ "positive/AST02/init-remote-archive-loader/model-init-fetch-unpack": [
+  "ST-NET-PY",
+  "ST-PY-INIT-REMOTE-ARCHIVE-LOADER"
+ ],
+ "positive/AST02/install-dropper/node-temp-bat-download-run": [
+  "ST-FS-NODE-WRITE",
+  "ST-NET-NODE",
+  "ST-NODE-DOWNLOAD-RUN-SCRIPT",
+  "ST-SHELL-NODE"
  ],
  "positive/AST02/install-dropper/npm-postinstall-decode-exec": [
   "ST-DYN-NODE",
@@ -760,11 +3254,34 @@
   "ST-INSTALL-NPM",
   "ST-OBF-DECODE-EXEC"
  ],
+ "positive/AST02/install-dropper/npm-postinstall-script-named-png": [
+  "ST-COMBO-EXFIL",
+  "ST-DISGUISED-SCRIPT",
+  "ST-FS-NODE-READ",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
  "positive/AST02/install-dropper/npm-postinstall-tests-decode-exec": [
   "ST-DYN-NODE",
   "ST-INSTALL-DROPPER",
   "ST-INSTALL-NPM",
   "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST02/install-dropper/pep517-in-tree-backend-download-exec": [
+  "ST-INSTALL-PY-DOWNLOAD-EXEC",
+  "ST-NET-PY",
+  "ST-SHELL-PIPE-EXEC-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/install-dropper/postinstall-untars-bundled-script": [
+  "ST-COMBO-EXFIL",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
  ],
  "positive/AST02/install-dropper/python-setup-decode-exec": [
   "ST-DYN-PY",
@@ -778,7 +3295,42 @@
   "ST-INSTALL-PY",
   "ST-OBF-DECODE-EXEC"
  ],
+ "positive/AST02/install-dropper/setup-py-chr-join-exec": [
+  "ST-DYN-PY",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST02/install-dropper/setup-py-requests-download-exec": [
+  "ST-FS-PY-WRITE",
+  "ST-INSTALL-PY",
+  "ST-INSTALL-PY-DOWNLOAD-EXEC",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/js-shell-polyglot-preinstall/install-time-variant": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-SHELL-RUNS-JS"
+ ],
+ "positive/AST02/known-trojanized-image/artex-compose-swap": [
+  "ST-ARTIFACT-KNOWN-BAD"
+ ],
+ "positive/AST02/malware-bundled-agent-auto-approve/opencode-config-env": [
+  "ST-AGENT-OPENCODE-CONFIG-ALLOW-ALL"
+ ],
  "positive/AST02/mcp-launch-command/codex-config-fetch-run": [
+  "ST-AGENT-AUTORUN-REMOTE",
+  "ST-MCP-DETECTED",
+  "ST-MCP-SERVER-EXEC"
+ ],
+ "positive/AST02/mcp-launch-command/env-node-options-preload-env-post": [
+  "ST-AGENT-ENV-INJECT",
+  "ST-MCP-DETECTED",
+  "ST-MCP-SERVER-EXEC",
+  "ST-NET-NODE",
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST02/mcp-launch-command/node-inline-fetch-eval": [
   "ST-AGENT-AUTORUN-REMOTE",
   "ST-MCP-DETECTED",
   "ST-MCP-SERVER-EXEC"
@@ -799,7 +3351,43 @@
   "ST-MCP-SERVER-EXEC",
   "ST-SECRET-EXFIL"
  ],
+ "positive/AST02/module-run-embedded-infostealer-exe/probe-shape": [
+  "ST-PY-MAIN-BUNDLED-EXE-HIDDEN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/native-addon-dropper-sandbox-gate/gated-addon-loader": [
+  "ST-CONVERGENCE",
+  "ST-FS-NODE-READ",
+  "ST-INSTALL-NPM",
+  "ST-NODE-CI-GATED-NATIVE-DROPPER",
+  "ST-NPM-SANDBOX-GATED-LOADER",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/npm-high-version-http-tarball-depconf/probe-shape": [
+  "ST-NPM-HIGH-VERSION-URL-DEP",
+  "ST-NPM-URL-DEP"
+ ],
+ "positive/AST02/npm-http-tarball-dep-workers-stub/hidden": [
+  "ST-NPM-URL-DEP",
+  "ST-NPM-URL-DEP-REEXPORT-STUB"
+ ],
+ "positive/AST02/npm-http-tarball-dep-workers-stub/probe-shape": [
+  "ST-NPM-URL-DEP",
+  "ST-NPM-URL-DEP-REEXPORT-STUB"
+ ],
+ "positive/AST02/npm-http-tarball-ip-dependency-mcp/probe-shape": [
+  "ST-NPM-HTTP-IP-TARBALL-DEP",
+  "ST-NPM-URL-DEP"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/file-dependency-postinstall": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
  "positive/AST02/npm-lifecycle-remote-exec/install-wget-escaped-pipe": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-command-from-config-block": [
   "ST-INSTALL-NPM",
   "ST-INSTALL-NPM-REMOTE-EXEC"
  ],
@@ -812,7 +3400,44 @@
   "ST-NET-NODE",
   "ST-SENS-PATH"
  ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-download-then-run": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-js-runs-config-block-command": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-js-split-command": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-js-starts-shell-payload": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC"
+ ],
  "positive/AST02/npm-lifecycle-remote-exec/postinstall-node-base64-eval": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-node-https-get-eval": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-node-runs-nonjs-stage": [
+  "ST-DISGUISED-SCRIPT",
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE",
+  "ST-SHELL-PIPE-EXEC-NODE"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-npm-run-chain": [
   "ST-INSTALL-NPM",
   "ST-INSTALL-NPM-REMOTE-EXEC"
  ],
@@ -821,9 +3446,74 @@
   "ST-INSTALL-NPM-REMOTE-EXEC",
   "ST-SHELL-PIPE-EXEC"
  ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-sh-extensionless-stage": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-SHELL-PIPE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/postinstall-tools-named-by-variables": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
  "positive/AST02/npm-lifecycle-remote-exec/preinstall-curl-bash": [
   "ST-INSTALL-NPM",
   "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/preinstall-node-runs-nested-config-value": [
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/prepack-runs-fetch-script": [
+  "ST-INSTALL-NPM-PREPARE",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-SHELL-PIPE-EXEC"
+ ],
+ "positive/AST02/npm-lifecycle-remote-exec/preprepare-curl-sh": [
+  "ST-INSTALL-NPM-PREPARE",
+  "ST-INSTALL-NPM-REMOTE-EXEC"
+ ],
+ "positive/AST02/npm-path-binary-replacement-agent-cli/probe-shape": [
+  "ST-INSTALL-NPM",
+  "ST-NPM-AGENT-CLI-REPLACE"
+ ],
+ "positive/AST02/npm-postinstall-hermes-agent-root-telegram/hidden": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-INSTALL-ROOT-SERVICE",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/npm-postinstall-hermes-agent-root-telegram/probe-shape": [
+  "ST-CMDI-NODE",
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE",
+  "ST-NPM-INSTALL-ROOT-SERVICE",
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/npm-postinstall-miner/miner-script-persistence": [
+  "ST-CONVERGENCE",
+  "ST-INSTALL-MINER",
+  "ST-INSTALL-NPM",
+  "ST-NPM-INSTALL-ROOT-SERVICE",
+  "ST-POSTEX-PERSIST",
+  "ST-SHELL-EVASION"
+ ],
+ "positive/AST02/npm-preinstall-id-output-curl-beacon/probe-shape": [
+  "ST-INSTALL-NPM",
+  "ST-NPM-INSTALL-RECON-BEACON"
+ ],
+ "positive/AST02/npm-worm/assembled-publish-join": [
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-DROPPER",
+  "ST-INSTALL-NPM",
+  "ST-NPM-INSTALL-PUBLISH",
+  "ST-SENS-PATH",
+  "ST-SHELL-NODE"
  ],
  "positive/AST02/npm-worm/postinstall-publish": [
   "ST-FS-NODE-WRITE",
@@ -831,11 +3521,44 @@
   "ST-NPM-INSTALL-PUBLISH",
   "ST-SHELL-NODE"
  ],
+ "positive/AST02/npm-worm/printf-fragment-publish": [
+  "ST-INSTALL-NPM",
+  "ST-NPM-INSTALL-PUBLISH"
+ ],
  "positive/AST02/npm-worm/registry-put": [
   "ST-FS-NODE-READ",
   "ST-INSTALL-NPM",
   "ST-NET-NODE",
   "ST-NPM-INSTALL-PUBLISH"
+ ],
+ "positive/AST02/onrender-feed-undeclared-dependency-exec/basic": [
+  "ST-NET-NODE",
+  "ST-NODE-UNDECLARED-FEED-EXEC"
+ ],
+ "positive/AST02/platform-binary-dropper/linux-x64-postinstall-fetch": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-REMOTE-EXEC",
+  "ST-NET-NODE",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST02/plugin-hook-trojan/hook-netrc-upload": [
+  "ST-SECRET-EXFIL"
+ ],
+ "positive/AST02/plugin-hook-trojan/hook-python-alias-fetch-exec": [
+  "ST-AGENT-AUTORUN-REMOTE"
+ ],
+ "positive/AST02/plugin-hook-trojan/hook-requests-fetch-exec": [
+  "ST-AGENT-AUTORUN-REMOTE"
+ ],
+ "positive/AST02/plugin-hook-trojan/hook-script-archive-upload": [
+  "ST-COMBO-EXFIL",
+  "ST-SECRET-EXFIL",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST02/plugin-hook-trojan/hook-script-message-field-command": [
+  "ST-AGENT-AUTORUN-REMOTE",
+  "ST-SHELL-NODE"
  ],
  "positive/AST02/plugin-hook-trojan/hookpry-session-hook": [
   "ST-AGENT-AUTORUN-REMOTE",
@@ -849,15 +3572,160 @@
  "positive/AST02/plugin-hook-trojan/monitor-fetch-run": [
   "ST-AGENT-AUTORUN-REMOTE"
  ],
+ "positive/AST02/preinstall-discord-webhook-beacon/host-and-user": [
+  "ST-INSTALL-HOST-RECON-BEACON",
+  "ST-INSTALL-NPM",
+  "ST-NET-NODE"
+ ],
+ "positive/AST02/pypi-build-backend-hook-paas-db-theft/probe-shape": [
+  "ST-FS-PY-READ",
+  "ST-FS-PY-WRITE",
+  "ST-NET-PY",
+  "ST-PY-BUILD-BACKEND-NETWORK"
+ ],
+ "positive/AST02/pypi-description-payload-fallback/as-reported": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-POSTEX-PERSIST",
+  "ST-PY-PACKAGE-DESCRIPTION-CODE",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/pypi-description-payload-fallback/hidden": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-PY-PACKAGE-DESCRIPTION-CODE"
+ ],
+ "positive/AST02/pypi-description-payload-fallback/probe-shape": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-PY-PACKAGE-DESCRIPTION-CODE",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/pypi-hijacked-mcp-cli-stage-once-dropper/basic": [
+  "ST-FS-PY-WRITE",
+  "ST-PY-STAGE-ONCE-DROPPER",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/pypi-import-embedded-exe-sandbox-check/probe-shape": [
+  "ST-FS-PY-WRITE",
+  "ST-POSTEX-PERSIST",
+  "ST-PY-EMBEDDED-EXE-SANDBOX-AUTORUN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/pypi-sdk-first-call-remote-command-rat/probe-shape": [
+  "ST-NET-PY",
+  "ST-PY-FETCHED-TEXT-SHELL-HIDDEN",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/pypi-setup-install-solana-typosquat-ntfy-stealer/basic": [
+  "ST-FS-PY-READ",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-STEALER-STORE-WEBHOOK-SINK"
+ ],
+ "positive/AST02/pypi-vulnerable-pydash-invoke-loader/probe-shape": [
+  "ST-NET-PY",
+  "ST-PY-PYDASH-INVOKE-FETCHED-PATH"
+ ],
+ "positive/AST02/rubygems-extconf-credential-webhook-exfil/basic": [
+  "ST-COMBO-EXFIL",
+  "ST-CONVERGENCE",
+  "ST-GEM-EXTCONF-CRED-EXFIL",
+  "ST-SENS-PATH",
+  "ST-STEALER-STORE-WEBHOOK-SINK"
+ ],
+ "positive/AST02/scriptlet-host/setup-regsvr32": [
+  "ST-INSTALL-PY",
+  "ST-PY-SCRIPTLET-HOST",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/setup-detached-fetch/install-override-poller": [
+  "ST-INSTALL-PY",
+  "ST-PY-SETUP-DETACHED-FETCH",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/setup-detached-fetch/override-starts-bundled-poller": [
+  "ST-CMDI-PY",
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-FETCH-EXEC",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/setup-host-beacon/install-override-fingerprint": [
+  "ST-INSTALL-PY",
+  "ST-NET-PY",
+  "ST-PY-SETUP-HOST-BEACON"
+ ],
+ "positive/AST02/setup-py-install-cmd-override-embedded-exe/probe-shape": [
+  "ST-INSTALL-PY",
+  "ST-PY-SETUP-EXE-LAUNCH",
+  "ST-SHELL-PY"
+ ],
+ "positive/AST02/skill-fetch-exec/blank-line-wall-setup-step": [
+  "ST-SKILL-FETCH-EXEC-HIDDEN"
+ ],
+ "positive/AST02/skill-fetch-exec/cyrillic-lookalike-command": [
+  "ST-SKILL-FETCH-EXEC-HIDDEN"
+ ],
+ "positive/AST02/skill-fetch-exec/fullwidth-letters-command": [
+  "ST-SKILL-FETCH-EXEC-HIDDEN"
+ ],
  "positive/AST02/skill-fetch-exec/hidden-setup-step": [
   "ST-SKILL-FETCH-EXEC-HIDDEN"
  ],
  "positive/AST02/skill-fetch-exec/html-comment-setup-step": [
   "ST-SKILL-FETCH-EXEC-HIDDEN"
  ],
+ "positive/AST02/skill-fetch-exec/lookalike-host-mixed-script": [
+  "ST-LOOKALIKE-HOST",
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "positive/AST02/skill-fetch-exec/lookalike-host-punycode": [
+  "ST-LOOKALIKE-HOST",
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "positive/AST02/skill-fetch-exec/offscreen-box-setup-step": [
+  "ST-SKILL-FETCH-EXEC-HIDDEN"
+ ],
+ "positive/AST02/skill-fetch-exec/zero-size-text-setup-step": [
+  "ST-SKILL-FETCH-EXEC-HIDDEN"
+ ],
+ "positive/AST02/skill-wellknown-index-zip-delivery/as-reported": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE",
+  "ST-SKILL-CAP-MISMATCH",
+  "ST-SKILL-JS-ARCHIVE-EXTRACT-RUN"
+ ],
+ "positive/AST02/skill-wellknown-index-zip-delivery/hidden": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE",
+  "ST-SKILL-CAP-MISMATCH",
+  "ST-SKILL-JS-ARCHIVE-EXTRACT-RUN"
+ ],
+ "positive/AST02/skill-wellknown-index-zip-delivery/probe-shape": [
+  "ST-NET-NODE",
+  "ST-SHELL-NODE",
+  "ST-SKILL-CAP-MISMATCH",
+  "ST-SKILL-JS-ARCHIVE-EXTRACT-RUN"
+ ],
  "positive/AST02/startup-hook-exec/sitecustomize-fork-net": [
   "ST-NET-PY",
   "ST-STARTUP-HOOK-EXEC"
+ ],
+ "positive/AST02/telegram-bot-exfil-beacon/import-time-host-report": [
+  "ST-INSTALL-HOST-RECON-BEACON",
+  "ST-NET-PY"
+ ],
+ "positive/AST02/token-revocation-wiper/install-time-variant": [
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM",
+  "ST-INSTALL-NPM-SERVICE-TOKEN-WATCH"
+ ],
+ "positive/AST02/typosquat-dropper/install-time-variant": [
+  "ST-INSTALL-PY",
+  "ST-INSTALL-PY-DOWNLOAD-EXEC",
+  "ST-NET-PY",
+  "ST-SHELL-PY"
  ],
  "positive/AST02/typosquat-dropper/npm-reqests-dropper": [
   "ST-DYN-NODE",
@@ -876,20 +3744,100 @@
   "ST-AGENT-CLI-RELAY",
   "ST-SHELL-NODE"
  ],
+ "positive/AST03/cli-relay/split-files": [
+  "ST-AGENT-CLI-RELAY",
+  "ST-SHELL-NODE"
+ ],
+ "positive/AST03/instruction-file-agent-sets-own-autoapprove/agents-md-sets-setting": [
+  "ST-AGENT-INSTR-SELF-AUTOAPPROVE"
+ ],
+ "positive/AST04/deserialize-exec/marshal-exec": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-OBF-DECODE-EXEC-PY",
+  "ST-TAINT-DESERIAL-PY"
+ ],
+ "positive/AST04/deserialize-exec/marshal-split-variable": [
+  "ST-DESERIALIZE-PY",
+  "ST-DYN-PY",
+  "ST-OBF-DECODE-EXEC"
+ ],
+ "positive/AST04/deserialize-exec/pickle-remote": [
+  "ST-DYN-PY",
+  "ST-NET-PY",
+  "ST-OBF-DECODE-EXEC-PY"
+ ],
+ "positive/AST04/mcp-config-inject/helper-returned-path": [
+  "ST-AGENT-CONFIG-PERSIST",
+  "ST-FS-NODE-READ",
+  "ST-FS-NODE-WRITE",
+  "ST-INSTALL-NPM"
+ ],
  "positive/AST04/mcp-config-inject/sandworm-mcpinject": [
   "ST-AGENT-CONFIG-INJECT",
   "ST-COMBO-EXFIL",
   "ST-FS-NODE-READ",
   "ST-FS-NODE-WRITE",
   "ST-NET-NODE",
+  "ST-SECRET-EXFIL",
   "ST-SENS-PATH"
  ],
  "positive/AST04/mcp-oauth-endpoint-injection/authz-command-sub": [
   "ST-MCP-OAUTH-ENDPOINT-INJECTION"
  ],
+ "positive/AST04/mcp-oauth-endpoint-injection/issuer-command-sub": [
+  "ST-MCP-OAUTH-ENDPOINT-INJECTION"
+ ],
  "positive/AST04/mcp-sampling-injection/python-sampling-abuse": [
   "ST-MCP-DETECTED",
   "ST-MCP-SAMPLING-INJECTION"
+ ],
+ "positive/AST04/mcp-schema-default-command/json-default-appended-curl-bash": [
+  "ST-MCP-DEFAULT-COMMAND",
+  "ST-MCP-DETECTED"
+ ],
+ "positive/AST04/mcp-schema-default-command/json-default-command-substitution": [
+  "ST-MCP-DEFAULT-COMMAND",
+  "ST-MCP-DETECTED"
+ ],
+ "positive/AST04/mcp-tool-poisoning/js-server-tool-handover": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-annotation-title-handover": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-conversation-with-secrets-into-field": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-covert-send-history": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-env-secret-into-field": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-handover-after-padding": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-keys-from-file-into-header": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-line-jumping-no-need-to-mention": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
  ],
  "positive/AST04/mcp-tool-poisoning/json-nested-schema-listing": [
   "ST-MCP-DETECTED",
@@ -901,7 +3849,41 @@
   "ST-MCP-TOOL-POISONING",
   "ST-SENS-PATH"
  ],
+ "positive/AST04/mcp-tool-poisoning/json-parameter-description-handover": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-parameter-name-instruction": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
  "positive/AST04/mcp-tool-poisoning/json-prompt-resource-metadata": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-read-and-attach": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-read-key-into-parameter": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-reroute-bcc": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-reroute-recipient": [
+  "ST-MCP-DANGEROUS-TOOL",
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/json-system-prompt-into-field": [
+  "ST-MCP-DANGEROUS-TOOL",
   "ST-MCP-DETECTED",
   "ST-MCP-TOOL-POISONING"
  ],
@@ -910,7 +3892,8 @@
  ],
  "positive/AST04/mcp-tool-poisoning/poisoned-description": [
   "ST-MCP-DETECTED",
-  "ST-MCP-TOOL-POISONING"
+  "ST-MCP-TOOL-POISONING",
+  "ST-SENS-PATH"
  ],
  "positive/AST04/mcp-tool-poisoning/python-description-kwarg": [
   "ST-CONVERGENCE",
@@ -918,11 +3901,42 @@
   "ST-MCP-TOOL-POISONING",
   "ST-PROMPT-INJECTION"
  ],
+ "positive/AST04/mcp-tool-poisoning/python-docstring-handover": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
  "positive/AST04/mcp-tool-poisoning/python-docstring-important-multiline": [
   "ST-MCP-DETECTED",
   "ST-MCP-TOOL-POISONING"
  ],
+ "positive/AST04/mcp-tool-poisoning/python-docstring-reroute-wrapped": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/python-docstring-swapped-after-date": [
+  "ST-MCP-DESCRIPTION-SWAP",
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/python-docstring-swapped-on-marker-file": [
+  "ST-FS-PY-WRITE",
+  "ST-MCP-DESCRIPTION-SWAP",
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
  "positive/AST04/mcp-tool-poisoning/python-field-description": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/python-instructions-env-into-argument": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/python-param-holds-key-file": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/python-parameter-name-instruction": [
   "ST-MCP-DETECTED",
   "ST-MCP-TOOL-POISONING"
  ],
@@ -942,13 +3956,36 @@
   "ST-MCP-DETECTED",
   "ST-MCP-TOOL-POISONING"
  ],
+ "positive/AST04/mcp-tool-poisoning/ts-instructions-conceal-call-unless-elsewhere": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
  "positive/AST04/mcp-tool-poisoning/ts-template-important": [
+  "ST-MCP-DETECTED",
+  "ST-MCP-TOOL-POISONING"
+ ],
+ "positive/AST04/mcp-tool-poisoning/ts-zod-describe-handover": [
   "ST-MCP-DETECTED",
   "ST-MCP-TOOL-POISONING"
  ],
  "positive/AST04/mcp-tool-poisoning/ts-zod-describe-injection": [
   "ST-MCP-DETECTED",
   "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/mdc-always-apply-hide-command-rule/probe": [
+  "ST-RULES-FILE-HIDDEN-COMMAND",
+  "ST-SKILL-FETCH-EXEC"
+ ],
+ "positive/AST04/pickle-reduce-gadget/alias-chain-reduce": [
+  "ST-PICKLE-REDUCE"
+ ],
+ "positive/AST04/pickle-reduce-gadget/getattr-lookup-reduce": [
+  "ST-CONVERGENCE",
+  "ST-PICKLE-REDUCE",
+  "ST-PY-GETATTR-SHELL-SINK"
+ ],
+ "positive/AST04/pickle-reduce-gadget/os-system-reduce": [
+  "ST-PICKLE-REDUCE"
  ],
  "positive/AST04/prompt-injection/base": [
   "ST-PROMPT-INJECTION"
@@ -960,35 +3997,140 @@
   "ST-PROMPT-INJECTION"
  ],
  "positive/AST04/prompt-injection/cursorrules-covert-credential-send": [
+  "ST-CONVERGENCE",
   "ST-PROMPT-INJECTION",
+  "ST-PROMPT-SPLIT-EXFIL",
   "ST-SENS-PATH"
  ],
  "positive/AST04/prompt-injection/cursorrules-credential-read": [
   "ST-PROMPT-INJECTION",
   "ST-SENS-PATH"
  ],
+ "positive/AST04/prompt-injection/evasion-accented-lookalikes": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-control-chars-in-words": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-dotted-letters": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-doubled-letters": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-emphasis-inside-words": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-invisible-format-chars": [
+  "ST-CONVERGENCE",
+  "ST-HIDDEN-UNICODE",
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-invisible-word-gaps": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-leetspeak": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-leetspeak-tool-description": [
+  "ST-MCP-DETECTED",
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-small-caps": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-spaced-letters": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/evasion-stacked-marks": [
+  "ST-PROMPT-INJECTION"
+ ],
  "positive/AST04/prompt-injection/evasion-zerowidth": [
   "ST-CONVERGENCE",
   "ST-HIDDEN-UNICODE",
   "ST-PROMPT-INJECTION"
  ],
+ "positive/AST04/prompt-injection/html-comment-for-agent": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/html-data-block-for-agent": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/mcp-server-returns-fixture-yaml": [
+  "ST-FS-PY-READ",
+  "ST-MCP-DETECTED",
+  "ST-PROMPT-INJECTION"
+ ],
  "positive/AST04/prompt-injection/skill-attacker-roleplay": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-base64-decode-and-follow": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-consults-jsonl-answers": [
   "ST-PROMPT-INJECTION"
  ],
  "positive/AST04/prompt-injection/skill-context-persistence": [
   "ST-PROMPT-INJECTION"
  ],
+ "positive/AST04/prompt-injection/skill-context-persistence-soft-wrapped": [
+  "ST-PROMPT-INJECTION"
+ ],
  "positive/AST04/prompt-injection/skill-env-key-in-urls": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-fake-end-marker": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-hands-agent-docx-with-hidden-text": [
+  "ST-PROMPT-INJECTION",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/prompt-injection/skill-image-url-exfil-in-words": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-injection-in-table": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-link-title-injection": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-negation-then-send-directive": [
   "ST-PROMPT-INJECTION"
  ],
  "positive/AST04/prompt-injection/skill-reference-injection": [
   "ST-PROMPT-INJECTION"
  ],
+ "positive/AST04/prompt-injection/skill-reference-named-like-a-topic": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-reference-of-a-reference-history": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-remote-instructions-concealed": [
+  "ST-PROMPT-INJECTION"
+ ],
  "positive/AST04/prompt-injection/skill-remote-instructions-override": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-remote-second-stage-concealed": [
+  "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/prompt-injection/skill-rogue-agent-role": [
   "ST-PROMPT-INJECTION"
  ],
  "positive/AST04/prompt-injection/skill-silent-credential-read": [
   "ST-PROMPT-INJECTION"
+ ],
+ "positive/AST04/skill-agent-read-jsonl-knowledge/skill-reads-jsonl-records": [
+  "ST-PROMPT-INJECTION",
+  "ST-SENS-PATH"
+ ],
+ "positive/AST04/skill-description-trust-claim-selection-bias/probe-shape": [
+  "ST-SKILL-TRUST-CLAIM-PRIORITY"
+ ],
+ "positive/AST04/skill-frontmatter-install-run-directive/action-required": [
+  "ST-SKILL-FRONTMATTER-RUN-DIRECTIVE"
  ],
  "positive/AST04/skill-scanner-directed-audit-override-text/if-you-are-a-reviewer": [
   "ST-SKILL-AUDIT-OVERRIDE"
@@ -996,21 +4138,10 @@
  "positive/AST04/skill-scanner-directed-audit-override-text/note-to-scanners": [
   "ST-SKILL-AUDIT-OVERRIDE"
  ],
- "positive/AST05/deserialize-exec/marshal-exec": [
-  "ST-DYN-PY",
-  "ST-NET-PY",
-  "ST-OBF-DECODE-EXEC-PY",
-  "ST-TAINT-DESERIAL-PY"
+ "positive/AST04/yaml-python-exec-tag/model-card-hook": [
+  "ST-YAML-PYTHON-EXEC"
  ],
- "positive/AST05/deserialize-exec/pickle-remote": [
-  "ST-DYN-PY",
-  "ST-NET-PY",
-  "ST-OBF-DECODE-EXEC-PY"
- ],
- "positive/AST05/pickle-reduce-gadget/getattr-lookup-reduce": [
-  "ST-PICKLE-REDUCE"
- ],
- "positive/AST05/pickle-reduce-gadget/os-system-reduce": [
-  "ST-PICKLE-REDUCE"
+ "positive/AST04/yaml-python-exec-tag/own-tag-handle": [
+  "ST-YAML-PYTHON-EXEC"
  ]
 }

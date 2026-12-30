@@ -2,6 +2,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { candidates, choose, isAvailable, helpText } = require("../lib/runner");
@@ -115,6 +117,18 @@ test("a skilltotal/ or json.py planted in the current directory is never what ru
   }
 });
 
+test("Python variables that can point at the current directory are not passed on", () => {
+  const { noPythonPath } = require("../lib/runner");
+  const given = {
+    PATH: "/bin", PYTHONPATH: ".", PYTHONHOME: ".", PYTHONPYCACHEPREFIX: "x",
+    PYTHONUSERBASE: "base", PYTHONUTF8: "1",
+  };
+  assert.deepEqual(noPythonPath({ ...given }), { PATH: "/bin", PYTHONUTF8: "1" });
+  for (const base of ["/opt/base", "D:\\base"]) {
+    assert.deepEqual(noPythonPath({ PYTHONUSERBASE: base }), { PYTHONUSERBASE: base });
+  }
+});
+
 test("with nothing to run the engine, it exits 127 and says how to install one", () => {
   // An empty PATH hides uvx, pipx and every Python; node itself is started by absolute path.
   const env = { ...process.env, PATH: "", Path: "" };
@@ -159,7 +173,7 @@ test("arguments reach the engine unchanged, spaces and all, with its exit code",
     assert.equal(json.status, 0, json.stderr);
     // high or critical depending on the engine version that ran; either proves the path arrived.
     assert.match(JSON.parse(json.stdout).risk_level, /^(high|critical)$/);
-    const gate = spawnSync(process.execPath, [bin, "scan", dir, "--fail-on-high"], { encoding: "utf8", timeout: 120000 });
+    const gate = spawnSync(process.execPath, [bin, "scan", dir, "--fail-on", "high"], { encoding: "utf8", timeout: 120000 });
     assert.notEqual(gate.status, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -252,5 +266,78 @@ test("on POSIX a program in the current directory is never run, whatever PATH sa
     process.chdir(saved);
     fs.rmSync(cwd, { recursive: true, force: true });
     fs.rmSync(onPath, { recursive: true, force: true });
+  }
+});
+
+// Stand-ins for uvx and pipx: on Windows the runner takes only a real .exe, so POSIX only.
+for (const [tool, expected] of [
+  ["uvx", ["--from", `skilltotal==${pkg.version}`, "skilltotal"]],
+  ["pipx", ["run", "--spec", `skilltotal==${pkg.version}`, "skilltotal"]],
+]) {
+  test(`with only ${tool} on the machine, it runs the release of this npm package`, {
+    skip: process.platform === "win32",
+  }, () => {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "only-"));
+    const lines = [
+      "#!/bin/sh",
+      `[ "$1" = --version ] && exit 0`, // the runner's probe
+      `for a in "$@"; do echo "$a"; done`,
+      "exit 2",
+    ];
+    fs.writeFileSync(path.join(dir, tool), lines.join("\n") + "\n", { mode: 0o755 });
+    try {
+      const r = spawnSync(process.execPath, [bin, "scan", "a folder", "--fail-on", "high"], {
+        encoding: "utf8", env: { ...process.env, PATH: dir },
+      });
+      assert.deepEqual(r.stdout.trim().split("\n"), [...expected, "scan", "a folder", "--fail-on", "high"]);
+      assert.equal(r.status, 2, r.stderr); // the gate's exit code
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("the node_modules/.bin folders npx puts on PATH are dropped, and nothing else", () => {
+  const { noNodeModulesBin } = require("../lib/runner");
+  const win = noNodeModulesBin({
+    Path: [
+      "C:\\cache\\_npx\\1f\\node_modules\\.bin", '"C:\\repo\\node_modules\\.bin\\"',
+      "C:/repo/Node_Modules/.BIN", "C:\\Tools", "C:\\my_node_modules\\.bin", "",
+    ].join(";"),
+  }, "win32");
+  assert.equal(win.Path, "C:\\Tools;C:\\my_node_modules\\.bin;");
+  const posix = noNodeModulesBin({
+    PATH: "/r/node_modules/.bin:/home/u/.npm/_npx/1f/node_modules/.bin/:/usr/bin:/opt/.bin",
+  }, "linux");
+  assert.equal(posix.PATH, "/usr/bin:/opt/.bin");
+  assert.deepEqual(noNodeModulesBin({}, "linux"), {});
+});
+
+test("programs in a node_modules/.bin on PATH are not used", () => {
+  const win = process.platform === "win32";
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "skilltotal-bin-"));
+  try {
+    const bin = path.join(root, "node_modules", ".bin");
+    fs.mkdirSync(bin, { recursive: true });
+    const planted = path.join(bin, win ? "uvx.exe" : "uvx");
+    // A harmless program that answers the `--version` probe with exit code 0.
+    if (win) fs.copyFileSync(process.execPath, planted);
+    else fs.writeFileSync(planted, "#!/bin/sh\necho planted\n", { mode: 0o755 });
+    const { resolveCommand } = require("../lib/runner");
+    assert.equal(resolveCommand("uvx", { PATH: bin }), planted); // it is a program it would run
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+    env.PATH = bin;
+    const r = spawnSync(
+      process.execPath, [path.join(__dirname, "..", "bin", "skilltotal.js"), "--version"],
+      { env, encoding: "utf8", cwd: root });
+    assert.equal(r.status, 127, r.stdout + r.stderr); // nothing else is on that PATH
+    assert.match(r.stderr, /no way to run the engine was found/);
+    assert.equal(r.stdout, "");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

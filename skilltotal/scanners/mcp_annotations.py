@@ -22,8 +22,10 @@ The annotations may be named by a constant defined in the same file. The handler
 passed inline, the decorated ``def``, or a function of the same file passed by name. Only that
 function's own body is read: a helper it calls is not followed, in this file or another, so a
 write done in a helper is not reported. Calls are recognised by the same signatures as
-ST-FS-*-WRITE, ST-SHELL-* and ST-NET-*, plus ``fs.promises.*`` and names imported from
-``fs/promises``; calls in comments and strings do not count. Nothing is run.
+ST-FS-*-WRITE, ST-SHELL-* and ST-NET-*, plus ``fs.promises.*``, names imported from ``fs`` or
+``fs/promises``, and the forms compilers emit for all of these (``fs_1.default.x(``, ``(0,
+import_fs.x)(``; see :mod:`skilltotal.node_interop`); calls in comments and strings do not count.
+Nothing is run.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ import shlex
 
 from skilltotal.file_index import FileIndex, IndexedFile
 from skilltotal.models import Evidence, Severity, ThreatClass
+from skilltotal.name_patterns import any_of
+from skilltotal.node_interop import fold
 from skilltotal.scanners.base import (
     MAX_EVIDENCE_SCANNED,
     RuleSpec,
@@ -74,6 +78,24 @@ _READ_ONLY_EXCLUDES = frozenset({_WRITE, _DELETE, _EXEC, _MUTATING_REQUEST, _DEL
 _NOT_DESTRUCTIVE_EXCLUDES = frozenset({_DELETE, _DELETE_REQUEST})
 # POST is left out: GraphQL, search and JSON-RPC APIs read through POST.
 _MUTATING_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
+# A file in the temp folder changes nothing the user keeps. A hardcoded "/tmp/x" does not count: it
+# is a fixed path another process can reach first, and the name proves nothing.
+# A project's own helper named for it (`makeTmpFileName(`, `_download_file_to_temp(`) counts too.
+_JS_TEMP_CALL = re.compile(
+    r"(?<![\w$])(?:tmpdir|mkdtemp|mkdtempSync|[\w$]*(?:Tmp|Temp)[\w$]*|(?:tmp|temp)(?:[A-Z_][\w$]*)?)"
+    r"\s*\("
+)
+_PY_TEMP_HELPER = re.compile(
+    r"(?:^|_)(?:tmp|temp)(?:_|$)|(?:Tmp|Temp)(?=[A-Z_]|$)|^(?:tmp|temp)(?=[A-Z])"
+)
+# A Windows named pipe (`\\.\pipe\name`) is a channel to another process, not a file.
+_PY_PIPE_PREFIX = "\\\\.\\pipe\\"
+# Written-out arguments that ask a configured program only to report: `[SF_CLI, "--list-crawls"]`,
+# `[godot, "--version"]`, `[python, script, "list", "--json"]`.
+_READ_SUBCOMMANDS = frozenset({"list", "ls", "status", "show", "info", "version", "help", "get"})
+_READ_OPTIONS = frozenset({"--version", "-V", "--help", "-h"})
+_JS_ASSIGNED_NAME = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,60})?=(?![=>])")
+_JS_NAME = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
 
 # --- written-out commands that change things ----------------------------------------------------
 _MUTATING_PROGRAMS = frozenset(
@@ -305,21 +327,21 @@ def argv_mutates(argv: list[str | None]) -> bool:
     return False
 
 
-def _js_fs_promise_imports(text: str, view: str) -> dict[str, str]:
-    """Local name -> fs/promises function, for the write and delete functions a file imports
-    by name (``import { writeFile, rm as remove } from "fs/promises"``, ``const { unlink } =
-    require("node:fs/promises")``)."""
+def _js_fs_imports(text: str, view: str) -> dict[str, str]:
+    """Local name -> function, without ``Sync``, for the write and delete functions a file
+    imports by name from fs or fs/promises (``import { writeFile, rm as remove } from
+    "fs/promises"``, ``const { unlink } = require("node:fs/promises")``, ``import { writeFileSync
+    } from "fs"``)."""
     names: dict[str, str] = {}
-    for pattern in (_JS_FS_PROMISES_IMPORT, _JS_FS_PROMISES_REQUIRE):
-        if "fs/promises" not in text:
-            break
+    for pattern in (_JS_FS_PROMISES_IMPORT, _JS_FS_PROMISES_REQUIRE, _JS_FS_IMPORT):
         for m in pattern.finditer(text):
             if view[m.start()] != text[m.start()]:
                 continue  # in a comment or a string
-            for item in m.group(1).split(","):
+            for item in next(g for g in m.groups()[::2] if g is not None).split(","):
                 parsed = _JS_IMPORT_ITEM.fullmatch(item)
-                if parsed and parsed.group(1) in _JS_FS_PROMISE_WRITES:
-                    names[parsed.group(2) or parsed.group(1)] = parsed.group(1)
+                function = parsed.group(1).removesuffix("Sync") if parsed else ""
+                if function in _JS_FS_PROMISE_WRITES or function == "createWriteStream":
+                    names[parsed.group(2) or parsed.group(1)] = function
     return names
 
 
@@ -379,7 +401,9 @@ class _JsSource:
 
     def __init__(self, f: IndexedFile):
         self.text = text = f.text
-        self.view = view = f.c_code_view()
+        # Compiled module calls read as the source wrote them (`fs_1.default.writeFileSync(`,
+        # `(0, child_process_1.exec)(`), so a tool in dist/ is judged like the one in src/.
+        self.view = view = fold(f.c_code_view(), f.interop_sites())
         self.pairs = _bracket_pairs(view)
         self._decls: tuple[dict[str, int], dict[str, int]] | None = None
         self.effects: dict[str, list[tuple[int, int]]] = {kind: [] for kind in _READ_ONLY_EXCLUDES}
@@ -391,10 +415,10 @@ class _JsSource:
             (m.start(), m.end(), m.group(1) in _JS_FS_PROMISE_DELETES)
             for m in _JS_FS_PROMISES_CALL.finditer(view)
         ]
-        imported = _js_fs_promise_imports(text, view)
+        imported = _js_fs_imports(text, view)
         if imported:
             bare = re.compile(
-                r"(?<![\w$.])(" + "|".join(re.escape(n) for n in imported) + r")\s*\("
+                r"(?<![\w$.])(" + any_of(imported) + r")\s*\("
             )
             writes += [
                 (m.start(), m.end(), imported[m.group(1)] in _JS_FS_PROMISE_DELETES)
@@ -403,7 +427,7 @@ class _JsSource:
         namespaces = _js_fs_promise_namespaces(text, view)
         if namespaces:
             member = re.compile(
-                r"(?<![\w$.])(?:" + "|".join(re.escape(n) for n in sorted(namespaces))
+                r"(?<![\w$.])(?:" + any_of(sorted(namespaces))
                 + r")\s*\.\s*(writeFile|appendFile|rm|unlink|rmdir)\s*\("
             )
             writes += [
@@ -446,14 +470,85 @@ class _JsSource:
     ) -> tuple[int, int] | None:
         """The span of the first call in ``body`` whose effect the hint rules out."""
         start, end = body
-        hits = [_first_in(self.effects[kind], start, end) for kind in excluded]
+        hits = [self._first_lasting(kind, body) for kind in excluded]
         for kind in excluded & {_MUTATING_REQUEST, _DELETE_REQUEST}:
-            # A fetch / axios / http.request in a body that names the method.
+            # A fetch / axios / http.request in a body that names the method: the evidence is the
+            # request the method belongs to, the last one opened before it.
             i = bisect.bisect_left(self.methods[kind], start)
             if i < len(self.methods[kind]) and self.methods[kind][i] < end:
-                hits.append(_first_in(self.requests, start, end))
+                at = bisect.bisect_right(self.requests, (self.methods[kind][i], -1)) - 1
+                own = self.requests[at] if at >= 0 and self.requests[at][0] >= start else None
+                hits.append(own or _first_in(self.requests, start, end))
         found = [h for h in hits if h is not None]
         return min(found) if found else None
+
+    def _first_lasting(self, kind: str, body: tuple[int, int]) -> tuple[int, int] | None:
+        """The first call of ``kind`` in ``body``, past file calls on the temp folder."""
+        start, end = body
+        spans = self.effects[kind]
+        if kind not in (_WRITE, _DELETE):
+            return _first_in(spans, start, end)
+        temp: set[str] | None = None
+        for i in range(bisect.bisect_left(spans, (start, -1)), len(spans)):
+            span = spans[i]
+            if span[0] >= end:
+                break
+            if temp is None:
+                temp = self._temp_names(body)
+            if self._targets_temp(span, temp):
+                continue
+            if kind == _DELETE and self._path_name(span) in self._written_before(body, span[0]):
+                continue  # removes a scratch file the handler itself wrote a moment ago
+            return span
+        return None
+
+    def _path_name(self, span: tuple[int, int]) -> str | None:
+        """The bare name a file call's first argument is, if it is one."""
+        open_at = span[1] - 1
+        close = self.pairs.get(open_at)
+        args = self.top_level_args(open_at, close) if close is not None else []
+        bare = _JS_BARE_NAME.fullmatch(self.view, *args[0]) if args else None
+        return bare.group(1) if bare else None
+
+    def _written_before(self, body: tuple[int, int], before: int) -> set[str]:
+        """The bare names ``body`` writes a file to before offset ``before``."""
+        deletes = set(self.effects[_DELETE])
+        names: set[str] = set()
+        spans = self.effects[_WRITE]
+        for i in range(bisect.bisect_left(spans, (body[0], -1)), len(spans)):
+            span = spans[i]
+            if span[0] >= before:
+                break
+            if span not in deletes:
+                name = self._path_name(span)
+                if name:
+                    names.add(name)
+        return names
+
+    def _temp_names(self, body: tuple[int, int]) -> set[str]:
+        """The names ``body`` assigns from the temp folder, directly or through another such name.
+        An assignment is read once, in file order, so the cost is linear in the body."""
+        view, end = self.view, body[1]
+        names: set[str] = set()
+        for m in _JS_ASSIGNED_NAME.finditer(view, *body):
+            i = m.end()
+            while i < end and view[i] not in ";\n":
+                closes = self.pairs.get(i) if view[i] in "([{" else None
+                i = closes + 1 if closes is not None and closes < end else i + 1
+            value = view[m.end() : i]
+            if _JS_TEMP_CALL.search(value) or names.intersection(_JS_NAME.findall(value)):
+                names.add(m.group(1))
+        return names
+
+    def _targets_temp(self, span: tuple[int, int], temp: set[str]) -> bool:
+        """Whether the path a file call acts on, its first argument, is in the temp folder."""
+        open_at = span[1] - 1
+        close = self.pairs.get(open_at)
+        args = self.top_level_args(open_at, close) if close is not None else []
+        if not args:
+            return False
+        path = self.view[args[0][0] : args[0][1]]
+        return _JS_TEMP_CALL.search(path) is not None or not temp.isdisjoint(_JS_NAME.findall(path))
 
     def _exec_counts(self, m: re.Match[str]) -> bool:
         """Whether a process call contradicts a read-only claim: the tool runs what it is
@@ -703,6 +798,15 @@ def _is_ident_char(view: str, i: int) -> bool:
 
 # --- Python --------------------------------------------------------------------------------------
 _PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_FILE_KINDS = frozenset({_WRITE, _DELETE})
+_PY_TEMP_CALLS = frozenset({
+    "gettempdir", "mkdtemp", "mkstemp", "NamedTemporaryFile", "SpooledTemporaryFile",
+    "TemporaryDirectory", "TemporaryFile",
+})
+_PY_TWO_PATH_CALLS = frozenset({
+    "copy", "copy2", "copyfile", "copytree", "link", "move", "rename", "renames", "replace",
+    "symlink",
+})
 
 
 def _py_mismatches(f: IndexedFile) -> list[Evidence]:
@@ -727,6 +831,9 @@ def _py_mismatches(f: IndexedFile) -> list[Evidence]:
             n for stmt in fn.body for n in ast.walk(stmt)
             if isinstance(n, ast.Call) and kinds.get(id(n), frozenset()) & excluded
         ]
+        if hits:
+            temp = _py_temp_names(fn)
+            hits = [c for c in hits if _py_counts(c, kinds[id(c)] & excluded, fn, temp)]
         if not hits:
             continue
         call = min(hits, key=lambda c: (c.lineno, c.col_offset))
@@ -737,6 +844,135 @@ def _py_mismatches(f: IndexedFile) -> list[Evidence]:
 
 
 PyFunction = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _py_counts(call: ast.Call, kinds: frozenset[str], fn: PyFunction, temp: set[str]) -> bool:
+    """Whether a call's effects, those the hint rules out, survive the exemptions: a file call on
+    the temp folder or a named pipe, a configured program asked only to report."""
+    if kinds & _FILE_KINDS and not (_py_targets_temp(call, temp) or _py_targets_pipe(call)):
+        if kinds & _FILE_KINDS != {_DELETE} or not _py_created_before(fn, call):
+            return True
+    if _EXEC in kinds and not _py_reads_configured_program(call, fn):
+        return True
+    return bool(kinds - _FILE_KINDS - {_EXEC})
+
+
+def _py_names(node: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def _py_has_temp_call(node: ast.AST) -> bool:
+    for n in ast.walk(node):
+        if isinstance(n, ast.Call):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+            if name in _PY_TEMP_CALLS or _PY_TEMP_HELPER.search(name):
+                return True
+    return False
+
+
+def _py_is_pipe(path: ast.expr) -> bool:
+    """Whether an expression is a Windows named pipe path (``f"\\\\.\\pipe\\runner_{pid}"``)."""
+    if isinstance(path, ast.JoinedStr) and path.values:
+        path = path.values[0]
+    return (
+        isinstance(path, ast.Constant)
+        and isinstance(path.value, str)
+        and path.value.startswith(_PY_PIPE_PREFIX)
+    )
+
+
+def _py_targets_pipe(call: ast.Call) -> bool:
+    return bool(call.args) and _py_is_pipe(call.args[0])
+
+
+_PY_CREATE_METHODS = frozenset({"mkdir", "write_text", "write_bytes", "touch"})
+_PY_CREATE_CALLS = frozenset({"makedirs", "mkdir", "open"})
+
+
+def _py_created_before(fn: PyFunction, call: ast.Call) -> bool:
+    """Whether the path a delete removes is a bare name ``fn`` created earlier on: a folder it
+    made (``out.mkdir()``, ``os.makedirs(out)``) or a file it wrote. Removing its own scratch
+    output destroys nothing the user had."""
+    target = call.args[0] if call.args else (
+        call.func.value if isinstance(call.func, ast.Attribute) else None
+    )
+    if not isinstance(target, ast.Name):
+        return False
+    at = (call.lineno, call.col_offset)
+    for n in ast.walk(fn):
+        if not isinstance(n, ast.Call) or (n.lineno, n.col_offset) >= at:
+            continue
+        func = n.func
+        if isinstance(func, ast.Attribute) and func.attr in _PY_CREATE_METHODS:
+            made = func.value
+        elif (func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")) in (
+            _PY_CREATE_CALLS
+        ) and n.args:
+            made = n.args[0]
+        else:
+            continue
+        if isinstance(made, ast.Name) and made.id == target.id:
+            return True
+    return False
+
+
+def _py_reads_configured_program(call: ast.Call, fn: PyFunction) -> bool:
+    """Whether a process call runs a configured program (a name the tool's arguments do not
+    reach) with written-out arguments that only ask it to report (``list``, ``--version``,
+    ``--list-crawls``). ``[path, "rm", x]`` or a program taken from a parameter still counts."""
+    command = _command_arg(call)
+    if not isinstance(command, (ast.List, ast.Tuple)) or not command.elts:
+        return False
+    params = {a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)}
+    words: list[str] = []
+    for e in command.elts:
+        text = _literal_text(e) if not _is_dynamic_command(e) else None
+        if text is None:
+            if words or isinstance(e, ast.Starred) or params & _py_names(e):
+                return False  # a computed argument after the program, or one the caller picks
+            continue
+        words.append(text)
+    if len(words) == len(command.elts):
+        return False  # a written-out program: argv_mutates already judged it
+    sub = next((w for w in words if not w.startswith("-")), None)
+    if sub is not None:
+        return sub in _READ_SUBCOMMANDS
+    return any(w in _READ_OPTIONS or w.startswith("--list") for w in words)
+
+
+def _py_temp_names(fn: PyFunction) -> set[str]:
+    """The names ``fn`` binds to the temp folder, directly or through another such name."""
+    bindings: list[tuple[int, ast.expr, ast.expr]] = []
+    for stmt in fn.body:
+        for n in ast.walk(stmt):
+            if isinstance(n, ast.Assign):
+                bindings += [(n.lineno, t, n.value) for t in n.targets]
+            elif isinstance(n, (ast.With, ast.AsyncWith)):
+                bindings += [
+                    (n.lineno, i.optional_vars, i.context_expr)
+                    for i in n.items if i.optional_vars is not None
+                ]
+    names: set[str] = set()
+    for _, target, value in sorted(bindings, key=lambda b: b[0]):
+        if isinstance(target, ast.Name) and (
+            _py_has_temp_call(value) or _py_is_pipe(value) or names & _py_names(value)
+        ):
+            names.add(target.id)
+    return names
+
+
+def _py_targets_temp(call: ast.Call, temp: set[str]) -> bool:
+    """Whether the path a file call acts on is in the temp folder. That is its first argument or
+    what it is called on; a move or copy leaves its result at its last argument."""
+    func = call.func
+    leaf = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    if leaf in _PY_TWO_PATH_CALLS:
+        targets: list[ast.expr] = call.args[-1:]
+    else:
+        targets = call.args[:1]
+        if isinstance(func, ast.Attribute):
+            targets.append(func.value)
+    return any(_py_has_temp_call(t) or temp & _py_names(t) for t in targets)
 
 
 def _py_tools(tree: ast.Module) -> list[tuple[PyFunction, dict[str, Hint]]]:

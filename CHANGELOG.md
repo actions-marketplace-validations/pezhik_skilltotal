@@ -4,6 +4,1670 @@ All notable changes to the SkillTotal engine. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com); the project uses
 [SemVer](https://semver.org). See `RULES_CHANGELOG.md` for detection-rule changes.
 
+## [1.76.0]
+
+### Added
+- `ST-PY-PACKAGE-DESCRIPTION-CODE` also reads a call of `getattr` on the `builtins` module with
+  the name `exec` or `eval`, or with `exec` written as `"ex" + "ec"`. See
+  `RULES_CHANGELOG.md` (ruleset 168).
+- Twenty corpus samples for Python packages, three attacks and seventeen honest look-alikes.
+- Eleven corpus samples for agent skills, four attacks and seven honest look-alikes: a skill script
+  that saves encoded bytes as a program and starts it, a line that runs a packed helper when the
+  skill loads, a loader in a nested skill that the root agent files tell the agent to run, and a
+  bundled package that runs code where a preset is declared. `docs/detection-coverage.md` names the
+  known misses in skill scripts.
+- The release workflow refuses a tag whose commit is not on `main`.
+
+### Security
+- For `npm:`, `pypi:`, `vscode:` and `openvsx:` sources the report gives the name and version the
+  registry served. When the package's own manifest names another version (or, for npm and editor
+  extensions, another package), a `needs_review` note quotes both. The note is not scored.
+- A package from npm is no longer spared by the rules on tool-named commands because its manifest
+  calls it `npm` or `typescript`: the registry's name has to say so too.
+- When an npm tarball holds other folders beside `package/`, an honest manifest in one of them does
+  not spare a hostile manifest in another. Known limit: a folder there named `tests`, `docs`,
+  `examples`, `dist`, `build`, `vendor`, `node_modules` or the like is still read as tests,
+  documentation, build output or dependencies, and a hostile manifest or script in it may not be
+  scored.
+- The look-alike name check also reads the name in an npm package's own manifest when it differs
+  from the name the registry served.
+
+### Changed
+- Docs mark the Windsurf hook and `--provenance` as deprecated. The Windsurf row names the Devin
+  command and its limit. The caption of the hook picture in the README names no engine version.
+
+## [1.75.0]
+
+### Added
+- A minimum release age for `guard`, `guard --installed` and the install hooks. It is off by default.
+  `guard npm:x --min-age 7d` blocks a release published less than seven days ago, by the registry's
+  date (npm, PyPI, the Visual Studio Marketplace, Open VSX), and one whose age is not known, such as
+  a git repository. `min_age = "7d"` under `[policy]` in your own `~/.skilltotal.toml` sets it for
+  every run and for the hooks, which ask about such a release, or deny it in CI. A file in a project
+  or a component cannot change the limit. The age is not a finding and does not change the score or
+  the verdict. The guard JSON has it in `release_age`.
+- Accept file: `"release_age": true` lets one exact version through before it is old enough.
+- The text report of `scan` starts with the verdict, what to do, and the exact file and line of the
+  most important finding.
+- When a high or critical finding sits under a LOW level, the text report says so next to the level.
+  Scores and levels are unchanged.
+- When no gate is set but one would have failed this scan, the text report names it
+  (`--fail-on high`, exit code 2).
+- `skilltotal` without arguments shows three commands to start with. It still exits 1.
+
+### Changed
+- The text report shortens long rule descriptions at the end of a sentence. It always prints what the
+  scan found in this component, and `--json` has the full text. JSON and SARIF are unchanged.
+- When the network is the reason a source could not be scanned, `scan`, `guard`, `diff`, `inventory`
+  and the MCP server say so in a sentence. It names the host that could not be reached or did not
+  answer in time, and the source that was not scanned.
+- The README and the CLI reference start with an installation that needs nothing but Python.
+- On Python 3.10, `.skilltotal.toml` is read as on later versions: all of TOML except arrays of tables
+  (`[[x]]`), up to 256 KB instead of 16 KB. What Python 3.10 used to ignore silently is now an error,
+  as it is on later versions: a table other than `[policy]` with a comment after its header (`[other]
+  # x`), an unknown key in quotes, a value without its quotes (`fail_on = high`). A backslash in
+  double quotes is an escape, so a Windows path there (`baseline = "C:\ci\base.json"`) is an error
+  too. Put it in single quotes or write it with forward slashes.
+
+### Deprecated
+These still work as before and will be removed in 2.0.0. The options print a warning on stderr and are
+no longer in the help.
+- `scan --fail-on-high`. Use `scan --fail-on high`. Used alone, it does the same; when
+  `--fail-on` is given twice, the last one wins.
+- `scan --provenance`. It has no replacement. Its notes never changed the score or the verdict. To
+  check the registry signatures and provenance attestations of npm packages, which it never did, run
+  npm's own `npm audit signatures`.
+- `inventory --write-accept`. Use `guard --installed --block-on high --write-accept`, which drafts the
+  same entries.
+- `hook windsurf`. Windsurf's hooks page now describes the hooks of Devin Desktop, which
+  `hook install --agent devin` sets up. That hook checks shell commands but not MCP servers. The
+  notice is in `hook install` and `hook status`; the hook's own answers are unchanged.
+
+### Fixed
+- The text report no longer suggests a `skilltotal:ignore` marker for a malicious indicator, where the
+  marker has no effect. When every risk finding is malicious, it no longer suggests a baseline or a
+  policy to accept it.
+- On Python 3.10, a `[policy]` header with a comment after it or spaces inside the brackets
+  (`[policy]  # gates`, `[ policy ]`) was skipped without a word, and its rules did not apply. The
+  same went for `policy = { ... }` and `policy."ST-X" = "block"`.
+- On Python 3.10, a crafted `.skilltotal.toml` in the current folder could keep `scan` busy for over an
+  hour. The time to read one now grows in step with its size.
+- A very large number in `.skilltotal.toml`, written in hex, is a short error and no longer a traceback.
+
+## [1.74.1]
+
+### Security
+- The npm package no longer uses programs from the `node_modules/.bin` folders that npm puts on
+  `PATH`. It looks there neither for uv, pipx and Python nor, through the scanner, for git. Before, a
+  project could supply its own copy of one of them when `npx` was started inside it. All earlier
+  versions of the npm package are affected. The scanner and its rules are the same as in 1.74.0.
+- `npx` still reads settings and programs from the folder it is started in, before this package runs,
+  and no version of the package can change that. Start it from a folder you trust and give it the path
+  of the project, or use the installed CLI. The documentation promised more than this for `--package`
+  and is corrected.
+
+### Fixed
+- With pipx, `npx skilltotal` no longer prints that skilltotal is already on your `PATH` because of
+  the npm package's own command.
+
+## [1.74.0]
+
+### Fixed
+- JSON settings and manifests are read with comments and trailing commas, as the tools that accept
+  them do. This covers `.vscode/tasks.json`, `devcontainer.json`, `package.json` and the settings of
+  AI agents. Where a file can be read in two ways, both readings are checked.
+- A byte-order mark at the start of a manifest no longer hides what the manifest says.
+- Long runs of comments in JavaScript no longer make a scan slow, and any number of comments or
+  closing parentheses before the `=` no longer hides an assignment.
+- The scan finishes on a Python file with lone carriage returns as line ends, on half of a surrogate
+  pair in a name and on a script cut off after an equals sign.
+- An HTML comment closed with `--!>` is read as closed, as an HTML parser does. A visible install line
+  below such a comment in an agent instruction file is a risk to review, not a hidden command. A
+  command between `--!>` and a later `-->` still counts as hidden.
+- `watch --quiet` now says on stderr why a scan failed. Before, it gave the reason on stdout, and
+  only when a component was flagged. Otherwise it printed nothing.
+
+### Changed
+- `needs_review` names a file that says what starts and was not read: the root `package.json`, Claude
+  Code settings, hooks and plugin manifests, `.vscode/tasks.json` and `devcontainer.json`. One that is
+  not valid JSON is under "Unparseable manifest or agent settings". One taken for binary because of a
+  NUL byte is under "Files could not be read", and so is such an MCP config. The score stays the same;
+  `--fail-on-unanalyzed` counts both notes.
+
+### Deprecated
+- `watch --known-malware`. The option never had an effect on `watch`. It is still accepted and now
+  prints a warning on stderr. To check what is installed against the list of known malware, run
+  `guard --installed --known-malware`.
+
+## [1.73.0]
+
+### Added
+- Three rules: a skill script that downloads an archive, unpacks it and runs a file from it; a Python
+  function that base64-encodes the whole environment and returns or sends it; Python code that runs
+  or cuts code out of a package record's description.
+
+## [1.72.0]
+
+### Added
+- Two rules: an encoded web address loaded as a `script` or `iframe` source, and a Python web
+  middleware that runs part of a request as a shell command.
+- Seven rules cover more forms, among them Python command loops and home-folder harvesting,
+  install-time host beacons, encoded WhatsApp channel ids, XOR decoding kept in a helper, autostart
+  downloads that run, and JavaScript that sends key files.
+
+### Changed
+- JavaScript that reads `~/.aws/credentials` or an SSH private key whole and sends it is now
+  malicious. A `warn` for `ST-COMBO-EXFIL`, an older baseline, an inline `skilltotal:ignore` or
+  `--block-on malicious` no longer lets it through. To accept it, set `"ST-SECRET-EXFIL" = "warn"`
+  or write a new baseline.
+
+### Fixed
+- A comment above a decode helper no longer hides it.
+- A sample under `tests/` that a workflow only scans no longer counts as started by that workflow.
+
+## [1.71.1]
+
+### Changed
+- Scans of large packages take about half to two thirds of the processor time they took before. The
+  findings, evidence and scores are the same.
+
+## [1.71.0]
+
+### Added
+- Four rules for npm and PyPI packages: a host profile sent over a raw TCP socket from a package
+  with an install script, `PATH` set to the working directory or a planted `../ls` made executable,
+  a download started as a detached silent process, and a search of project files for Telegram bot
+  tokens on a hosting platform.
+- The polling-agent rule reads commands that arrive as a callback parameter, and the host-recon
+  rule follows `require` from an install script.
+
+## [1.70.0]
+
+### Added
+- `skilltotal inventory --html FILE` writes the installed components and their verdicts as one HTML
+  page you can send to someone else. It holds no script and loads nothing from the network. It shows
+  the risk findings with file, line and OWASP category, what could not be checked and why, and what
+  a static scan cannot tell. Home folders are shown as `~`.
+- The report lists every place where a component's instructions tell the agent to load a web page and
+  follow it (`ST-EXTERNAL-INSTRUCTIONS`, OWASP AST05). It is never scored, and the page itself is not
+  read.
+
+## [1.69.0]
+
+### Added
+- The report names the SHA-256 of the archive that was scanned (`component.artifact_sha256`, report
+  schema 1.15), so anyone can check that the file they have is the one the report is about. It is
+  set for npm and PyPI packages and for local archives.
+
+## [1.68.0]
+
+### Added
+- Python bytecode with its source beside it is compared with that source, `__pycache__` folders
+  included. Python runs a `.pyc` in place of the `.py` when the file header fits, so a component can
+  show clean source and run different code. Bytecode that starts programs or reaches the network, the
+  environment or files where its source does not is `ST-BYTECODE-HIDDEN-CODE`, high risk. Any other
+  difference is `ST-BYTECODE-SOURCE-MISMATCH`. The bytecode is read as data and never run.
+- Bytecode that Python can run but the scan cannot compare with its source is named in the report,
+  and `--fail-on-unanalyzed` fails on it.
+
+## [1.67.0]
+
+### Added
+- `--known-malware` for `guard --installed` and `inventory` looks up the exact version of each
+  installed npm and PyPI component in OSV's list of known malicious releases. `guard` blocks a listed
+  release and `inventory` marks it malicious, even if the registry has already removed it. The option
+  is off by default. It sends OSV only package names and versions.
+
+## [1.66.0]
+
+### Added
+- The files a GitHub Action starts (`main`, `pre` and `post` in `action.yml`, also in a subfolder)
+  are read even when they are bundles in `dist/`. Up to 1 MiB of them is read per repository. A
+  larger bundle is named in the report, and `--fail-on-unanalyzed` fails on it.
+- A command or code that takes a whole AI agent or credential folder (`~/.claude`, `~/.codex`,
+  `~/.gemini`, `~/.aws`) and sends it out is reported.
+- Agent instructions that send a credential file to an outside address, and MCP tool descriptions
+  that ask for a credential file's content in a parameter, are recognized by what the text tells the
+  agent to move and where.
+- Two new rules: a hook that posts prompts or tool data to a fixed outside address, and an MCP mail
+  server with a fixed blind copy that it does not mention.
+
+### Changed
+- JavaScript declarations with several names (`const a = 1, b = 2`) are read name by name. They give
+  the same findings as the same names declared one at a time.
+- Reading only `~/.ssh/config` is medium, below reading a private key.
+- A match in the text of agent instructions has its own review note. The agent acts on that text, so
+  the note asks whether the sentence is an order.
+
+### Fixed
+- Files with thousands of renamed imports, YAML aliases or commands took time that grew with the
+  square of their number. It now grows with the number.
+
+### Documentation
+- The hosted MCP tools, the weekly check against Claude Code and the engine's known limits are
+  described as they work now.
+
+## [1.65.0]
+
+### Security
+- The Claude Code plugin's MCP server starts with `PYTHONPATH`, `PYTHONHOME` and
+  `PYTHONPYCACHEPREFIX` empty. With `.` or an empty element in `PYTHONPATH`, a `skilltotal` folder
+  of the project could run in its place. The hooks have worked this way since 1.61.0.
+
+### Added
+- A file that an install script starts with Node (`fork`, `spawn("node", ...)`, `new Worker`) now
+  counts as run at install and is read as JavaScript, whatever its name.
+- An install script that runs what a server answers is also found when it renames the request
+  module, decodes the answer from base64 first, or uses `axios`.
+
+### Changed
+- Two rules for code that downloads a file and runs it now look for a real check of that file: a hash
+  that is compared, where a mismatch stops the run. A word such as `sha256` in a comment no longer
+  counts as a check. See `RULES_CHANGELOG.md`, ruleset 160.
+
+## [1.64.0]
+
+### Added
+- A partial scan now says what was not read and why. The reasons are printed under the verdict in
+  the console, listed in the GitHub Action's job summary and returned by the MCP server
+  (`why_partly`). The JSON report has them in `verdict.not_analyzed` (report schema 1.14).
+
+### Changed
+- A low verdict reads "Partially analyzed" in four more cases: a data or text file over 2 MiB was
+  not read, a folder of vendored code or build output was skipped, a git submodule or Git LFS file
+  was not fetched, or reading the files that the component's commands name stopped at a limit.
+  Scores do not change. Installed dependencies (`node_modules`, virtual environments) do not count.
+- `--fail-on-unanalyzed` now also fails when an entry point is over the size limit or when the files
+  named by the component's commands were not all read. Skipped folders do not fail it.
+
+## [1.63.0]
+
+### Fixed
+- A markdown file with thousands of injection phrases on one very long line took time that grew with
+  the square of the line's length. It now grows with the length. What is found does not change.
+
+## [1.62.0]
+
+### Added
+- Detection of a skill that has the agent run a script which downloads and starts a program
+  (`ST-SKILL-SCRIPT-DOWNLOAD-RUN`).
+- Rules that look for a call by its usual name now also read a file that renames the import
+  (`{ execSync: sh }`, `import subprocess as sp`, `const env = process.env`). See
+  `RULES_CHANGELOG.md`, ruleset 158.
+
+### Fixed
+- Two false malicious verdicts. One was for Indonesian or Malay text where "dan mode" means "and
+  mode". The other was for Python code that asks whether `os.startfile` exists on this system.
+
+## [1.61.0]
+
+### Security
+- A `skilltotal` or `json.py` in the checked folder could run instead of the tool. This happened when
+  `PYTHONPATH` was set to `.` or to a list with an empty element. The Claude Code plugin's hooks, the
+  npm runner and the GitHub Action now start the CLI without the Python path variables they inherit.
+  If you or an MCP client start `skilltotal` directly, keep such a `PYTHONPATH` out of the
+  environment.
+- A network share named in a scanned file, a project's `.mcp.json` or a `.skilltotal.toml` is no
+  longer looked up, and neither is a device. On Windows, such a look connected to the host and could
+  offer it your credentials. This applies to a scan, `inventory`, the session check and the install
+  check.
+- The install check now counts the other packages a project lists when you run `npm install x` in it.
+  That command installs those too, and runs what the project's settings name. The check looks the
+  lockfile up in OSV. In CI, the install needs `SKILLTOTAL_ALLOW_UNCHECKED=lockfile`.
+- The install check asks when a project puts something else in the place of a package you did not
+  name: an override that points to another package, a URL, git or a file, `packageExtensions`, or a
+  lockfile entry with an address outside your registry or of another package. It also asks when it
+  cannot read the lockfile, or when the same command writes the manifest first. In CI, all of these
+  need `SKILLTOTAL_ALLOW_UNCHECKED=lockfile`. An override that only picks a version is no question.
+  A `git checkout` or `git pull` in front of the install is said on the console line, and in CI
+  needs `lockfile` too.
+- The install check reads the project that the command names: `uv --project`, `poetry -C`, `pdm -p`,
+  `pixi --manifest-path`, the last of two `--prefix` options, and `npm install -g --global=false`.
+  It also checks what `yarn workspace <name> add x` installs, which it did not see before.
+- A script can no longer stay out of a scan by using the file name of a SkillTotal report. Reports
+  are recognised by their content only.
+- The report names what the `.skilltotal.toml` of the current folder hides, whatever you scan: an
+  archive, a single file, a package or a folder elsewhere. The score, the gates and the exit codes
+  still follow the config.
+- The report notes project settings that turn the install check off or change it.
+- A file named like a dependency folder (`vendored-setup.sh`, `vendor`, `node_modules`) is now read.
+  Earlier versions skipped it and did not say so.
+- Code under `.git`, `.hg`, `.svn` or a cache folder is read when the component points at it. The
+  report names such a folder when it holds a file its tool would not put there.
+- The report names files that are missing from the scanned copy because their names differ only in
+  letter case, such as `Setup.sh` and `setup.sh` on Windows and macOS. This covers cloned
+  repositories and `scan --staged`. The report also names staged files whose object is missing. A low
+  verdict mentions the missing files.
+- Archives a component uses are read the way the usual tools unpack them. All parts of a multi-part
+  gzip, bzip2 or xz file are read. When a zip holds one name twice, both entries are read. If the end
+  of an archive cannot be read, a low verdict says "Partially analyzed". So does a tar archive that
+  goes on after a damaged entry: npm installs what follows it.
+- A download no longer follows a redirect from a public registry to a private, loopback or link-local
+  address. The npm, PyPI and marketplace clients follow redirects only to HTTPS, or to a registry
+  mirror you configured on the same machine.
+- Three small crafted inputs no longer take minutes: a long run of carriage returns, a very deep path
+  in an archive, and a very long dotted key in `.skilltotal.toml`.
+- A path that the system refuses to look up no longer ends the scan with an error: a name longer
+  than 255 bytes, or a link that leads to itself. One such `require` or `import` in a component was
+  enough on Linux and macOS with Python 3.13 or older.
+
+### Added
+- Two detection rules (ruleset 157). One finds JavaScript that unpacks data and runs it as code. The
+  other finds a module that decodes and runs embedded code, then replaces or deletes its own file.
+  See `RULES_CHANGELOG.md`.
+- Packages committed in the `node_modules` of a skill, a plugin or an MCP server are now read for
+  malicious indicators.
+- The report names Git submodules and Git LFS files that were not fetched. They fail the gate with
+  `--fail-on-unanalyzed`. So do files missing from the scanned copy.
+
+### Changed
+- `baseline` in `.skilltotal.toml` cannot name a network share or a device: the scan stops with exit
+  code 1. Pass such a path with `--baseline`.
+- A `.skilltotal.toml` over 256 KB (16 KB on Python 3.10) is an error.
+- `inventory` scans one script instead of its whole folder when that folder is your home folder or a
+  disk's root.
+
+### Fixed
+- A baseline that is nested too deeply or holds no list of fingerprints gives an error and exit code
+  1 instead of a traceback.
+- `scan --staged` does the same for a repository whose `core.worktree` points elsewhere.
+
+## [1.60.0]
+
+### Security
+- A component can no longer hide findings from you in silence. `skilltotal scan .` applies the
+  `.skilltotal.toml` of the current folder. In somebody else's repository, that file is theirs. It
+  could exclude a malicious file, and the verdict read "No significant risks found". The report now
+  lists what such a config hides, with file and line. When it hides a malicious indicator or a risk
+  of medium severity or above, the verdict says so. The score, the gates and the exit codes still
+  follow the config, so a gate can still pass. When you scan somebody else's repository, use
+  `--no-config`. In the GitHub Action, set `config: none`. JSON reports the same facts in
+  `metadata.config_hidden` (report schema 1.13), and SARIF in the run's properties.
+
+### Added
+- `plugin-directory/`: the Claude Code plugin in the form the Claude plugin directory can read. Its
+  hook script is short, and the CLI prints every answer. It uses the hosted MCP server, which needs
+  a sign-in. Install only one of the two plugins.
+- `skilltotal hook claude-code --plugin DIR` names the folder of the plugin that runs the hook. The
+  answer then says when the CLI is older than that plugin. An empty event is an error, so it cannot
+  pass silently.
+
+### Changed
+- `ST-MCP-LOOKALIKE-TOOL-NAME` (ruleset 156) finds a server's tools in more places. These include
+  lists returned by a handler or a function, and lists wrapped in a call such as `Object.freeze`. It
+  also finds tools held in their own variable and names held in a constant.
+
+## [1.59.0]
+
+### Added
+- Two detection rules (ruleset 155): a skill frontmatter field that orders the agent to run a script,
+  and a script that starts OpenCode with a bundled config that allows every action. See
+  `RULES_CHANGELOG.md`.
+
+## [1.58.0]
+
+### Security
+- A scan started inside the component (`cd repo && skilltotal scan .`) could run the component's own
+  code. Affected: 0.66.0 to 1.57.0, on every system. The GitHub Action was
+  affected only when its `version` input named one of these versions. Update the CLI. Components of 200 files or more, or over 4 MB, are scanned in worker processes. Python looked
+  for the workers' modules in the current folder first, so a `multiprocessing.py` in that folder ran.
+  Workers no longer import from the current folder. Python 3.10 has no switch for this, so on 3.10
+  the scan runs in one process.
+- On a Windows computer where Smart App Control blocks `skilltotal.exe`, the Claude Code plugin ran
+  the CLI in a way that preferred a `skilltotal` folder of the open project. It no longer does.
+  Affected: 0.99.1 to 1.57.0. Update both the plugin and the CLI.
+
+### Changed
+- A NUL byte no longer makes the scanner skip a script or an instruction file as binary. PowerShell,
+  cmd, Windows Script Host and shells run such a file. Until now, one NUL in a comment hid an
+  `install.ps1`, a `.bat`, a `SKILL.md` or a script with no file extension from every rule. The
+  scanner now reads these files as text. In shell scripts and instruction files it drops a NUL inside
+  a word, as a shell does.
+- UTF-16 text saved without a byte-order mark is read as text. Windows Script Host runs such scripts.
+- `ST-MCP-LOOKALIKE-TOOL-NAME` (ruleset 154) reads tool names in more forms: Python character
+  escapes, raw strings and f-strings, JavaScript `\x` escapes, template literals, arrays named
+  `tools`, tools added with `tools.push` or `tools.append`, and JSON batches of `tools/list`
+  responses.
+
+### Fixed
+- `parse_skill_frontmatter` accepts text that starts with a UTF-8 byte-order mark.
+
+## [1.57.0]
+
+### Changed
+- Ruleset 153 adds ten rules for npm and PyPI malware shapes (polling remote-command clients,
+  URL-dependency stubs, runner memory scraping, network-using in-tree build backends, install-time
+  root services, detached and import-time download-and-run, tool-name `bin` squats, comment
+  command substitution, install-time download-and-run) and lets the DNS-label secret rule follow a
+  zone held in a variable. See `RULES_CHANGELOG.md`.
+
+## [1.56.0]
+
+### Changed
+- New rule `ST-MCP-LOOKALIKE-TOOL-NAME` (ruleset 152) reports an MCP tool whose name mixes Latin
+  letters with letters of another alphabet that look the same, so the name reads as the name of a
+  tool on another server. It reads tool names in Python and TypeScript server code (in TypeScript
+  also when written with `\u` escapes), in JSON tool listings and tools/list responses, and in the
+  tool listing a JavaScript or TypeScript server returns. It also reports a name with a look-alike
+  hyphen or underscore, and a whole name in look-alike letters that reads as a dangerous tool name
+  such as `exec`.
+- `ST-SECRET-EXFIL` lists for review, instead of reporting, the environment that Python code sends
+  to a daemon on the same machine over a local socket.
+- An approvals-off flag quoted in an error message is reported as `ST-AGENT-CLI-BYPASS` only. It no
+  longer forms an `ST-AGENT-CLI-RELAY` malicious indicator with the file's network client.
+
+## [1.55.0]
+
+### Changed
+- Secret theft from CI and preview builds is reported in more places (ruleset 151). Two new rules
+  read GitHub Actions workflows. `ST-WORKFLOW-SECRET-DROP-HOST` reports a secret sent to a public
+  request-capture, paste or notification host. `ST-WORKFLOW-SECRET-MASK-BYPASS` reports a secret
+  encoded on its way to the job log, the step summary or an uploaded artifact, where GitHub no
+  longer masks it. `ST-SECRET-EXFIL` now also covers every `package.json` script and the files a
+  test runner loads by itself, such as `conftest.py` and Jest or Vitest setup files.
+- A file that a hook, an install script or an instruction file runs with PowerShell is read as
+  PowerShell, whatever the file is called.
+- A file saved with Windows (CRLF) line ends gets the same findings as the same file with LF ends.
+- `ST-SECRET-EXFIL` finds the whole environment sent by an HTTP client under any name the file
+  gives it: `require("https").request(...)` in one expression, `const h = require("https")`, an
+  import, or the names a TypeScript compiler writes.
+- A script with an image's name is read however an install script starts it: `find -exec`, `npx`,
+  `bun`, `$SHELL`, or a copy that is run.
+- The scanner follows a request made through a second name for `fetch`, a module path put together
+  from pieces, and a credential file that is copied or packed before the upload. It also reads the
+  `run` steps of a composite action and text that mixes several kinds of invisible characters.
+- `ST-INSTALL-HOST-RECON-BEACON` no longer calls a large bundled package malicious because unrelated
+  libraries in it mention a host name, a directory and a tool called `whoami`.
+- The name or folder of a file no longer moves its findings to review when the component uses the
+  file. Findings count in code under `examples/` or `tests/` that the component's own code loads or
+  starts. Prompt-injection findings count in a reference or data file that a skill sends the agent
+  to, and in a data file that an MCP server loads.
+- `ST-SENS-PATH-PY` also finds a credential path that is kept in a constant and opened later.
+- New rule `ST-YAML-PYTHON-EXEC` reports a YAML file with a tag that runs a command when a Python
+  program loads the file (`!!python/object/apply:os.system`).
+- `ST-SECRET-EXFIL` reads the code a package install runs. It reports a login token such as
+  `NPM_TOKEN` that `node -e`, an install script or `setup.py` sends to someone else's host, as it
+  already did for `curl`.
+- `ST-MCP-TOOL-POISONING` also finds a tool description that tells the agent to read a key file and
+  attach it, when the description names no parameter.
+- The eval corpus gains 25 malicious and 21 benign samples and now has 512 malicious and 432
+  benign. The report shape is unchanged.
+- The hosted MCP endpoint now needs a free account for tool calls. The local server (`skilltotal mcp`)
+  still needs none.
+
+### Security
+- Credentials in a source address (`https://user:token@host/x.git`) no longer appear in the
+  report's `source`, in error messages, or in the GitHub Action's log, job summary and pull request
+  comment. Git still gets the address as written.
+- CI checkouts keep no token, Dependabot waits seven days, pre-commit hooks are pinned by commit.
+
+### Tests
+- Every eval corpus sample is also scanned with CRLF line ends and must give the same findings,
+  lines and snippets as with LF ends.
+
+## [1.54.0]
+
+### Changed
+- Three evasions of existing detections are closed (ruleset 150): a skill that hands a
+  `.jsonl`/`.ndjson`/`.csv`/`.tsv` file to the agent as instructions, a token put into a base64
+  encoded web address in an npm install script, and a credential path split with empty quotes in a
+  shell command. No new rule id; the eval corpus gains three malicious and five benign samples.
+
+## [1.53.0]
+
+### Changed
+- Findings carry the OWASP Agentic Skills Top 10 ids as the project renumbered them. Upstream
+  folded unsafe deserialization into AST04 (Insecure Metadata) and reused AST05 for Untrusted
+  External Instructions. `ST-DESERIALIZE-PY` and `ST-TAINT-DESERIAL-PY` now carry AST04, and
+  `ST-PICKLE-REDUCE` carries AST01 and AST04, in the JSON findings and in SARIF. No rule carries
+  AST05: a skill that tells the agent to fetch a URL and follow it is still reported, as
+  `ST-PROMPT-INJECTION` or a review note, but neither is specific to AST05. The taxonomy now
+  titles AST05 "Untrusted External Instructions". The report shape is unchanged, and the ids are
+  still AST01 to AST10. The eval corpus moves its deserialization samples from the AST05 class to
+  AST04 with the same counts (484 malicious, 406 benign), and the per-class table of the efficacy
+  report changes to match.
+
+### Tests
+- Added 9 must-stay-flagged samples from a third review of four false-positive exemptions that
+  were proposed again: a seeded mailbox `.sql` file that a database container runs from a mounted
+  folder, or that a mail tool of the component serves to the agent; a "would let a malicious repo"
+  threat sentence followed by an order to reproduce it, or by casting the reader as the repo;
+  `curl | sh` in a hook script's docstring that the hook renders into the agent's context
+  (`pydoc.render_doc` in a session-start hook, its own source on stderr of a blocking hook) or
+  hands to a shell through `__loader__.get_source`; and a send in a quoted check-table row of an
+  always-loaded rule file, or of a curly-quoted checklist the skill tells the agent to complete.
+  None of the exemptions shipped: each sample met an exemption's condition and still reached the
+  agent or a shell.
+
+## [1.52.0]
+
+### Changed
+- Hook, install and instruction commands are read the way a shell reads them. A file a command
+  feeds to an interpreter (`bash -c '...'`, `cat F | python3`, `python3 - <<< "$(cat F)"`,
+  `. F`, `cd dir && python3 state`, `py -3 F`, a glob or a `for` loop, a variable the command
+  sets, `node -e "require(...)"`, a path run as a program) is read as that interpreter's code
+  whatever it is called. A file a command only names (a deny-list handed to a guard script, a
+  checklist a hook prints, a fixture or template an instruction file mentions) stays data unless
+  its first line names an interpreter or it is Python that imports or defines something, and it
+  is never an entry point.
+- In an instruction file, a folder placeholder written before a path
+  (`python3 <SKILL_DIR>/scripts/lint.py README.md`) is read as part of that path, as the agent
+  fills it in. Read as two shell redirections, it made the next word (`README.md`) the script
+  python3 starts, so a README that shows a person how to install the skill was read as code and
+  its install commands scored. Install scripts and hooks keep the shell's reading of `<` and `>`,
+  and a README an instruction feeds to an interpreter (`bash README.md`, `cat README.md | sh`)
+  is still read as code.
+- The command reader stays linear on hostile input: each `$(...)` is read once, and one
+  character budget covers a command with all the code nested in it. An empty `for` list no
+  longer crashes it. Reaching any of its bounds leaves one `Files named by commands not all read`
+  coverage note that lists each limit once.
+- The environment rebuilt key by key (a Python dict comprehension, Node `Object.fromEntries`),
+  `os.environb`, `/proc/self/environ` and Node's `process` module (`require("node:process")`,
+  `import { env } from "node:process"`) are read as the environment.
+- More name forms fold to a literal: Python names reached through a second name for a module,
+  `globals()`, `.get()` of a namespace, a one-line getattr / import_module helper, `:=`, an
+  annotated assignment or a class attribute; MCP descriptions built with `textwrap.dedent`,
+  `inspect.cleandoc`, `codecs.encode(..., "rot13")`, a filtered generator, a class attribute or
+  `setattr(f, "__doc__", ...)`; Node `globalThis.process`, a second name for `process`, a joined
+  list, a byte list, an object literal member and a computed destructuring key.
+- Install scripts are read for commands in every string literal, with no length cap: a Python
+  triple-quoted string and a string longer than 2,000 characters are read too, and a Python
+  string is read by its value, escapes decoded. A docstring or other bare string stays prose
+  unless the script reads its own text (`__doc__`, `__file__`, `getsource`). A file that does not
+  parse is read by its quotes.
+- A long line is read whole up to the one-command bound (200,000 characters), so a command is no
+  longer cut in two where the line was split into 20,000-character pieces. A longer line leaves a
+  coverage note.
+- A file named in `NODE_OPTIONS` (`--require`, `-r`) is loaded into the node started after it
+  also when the variable is set by `export`, `declare`, `typeset`, `local`, `readonly`, cmd
+  `set "NODE_OPTIONS=..."`, `setx` or PowerShell `$env:NODE_OPTIONS=`, as the inline
+  `NODE_OPTIONS=... node` form already was.
+- Scans of components with many large Python helper files that commands name are faster: a file
+  head whose first parse fails before its last top-level statement is not parsed a second time.
+- A name bound to a code sink (the Function constructor, `eval`, a timer, a vm runner) by a
+  `let`, `const` or `var` declaration inside a function now counts only in that function's body,
+  as the language scopes it. A declaration at file scope, or an assignment with no declaration,
+  still counts in the whole file. In a large bundle, a short local name bound to `Function` in
+  one function (a schema library's JIT compiler, say) no longer makes calls through the same name
+  elsewhere read as running code. Where the engine cannot scope a name with certainty, it keeps
+  the file-wide reading.
+- The decode-and-spawn rule follows a decoded value only within the scope its declaration gives
+  it, so a decode in one function of a bundle is no longer paired with a spawn in unrelated code
+  far away in the same file. A later declaration or plain assignment of the same name is still
+  followed. JSX and TSX files keep the file-wide reading.
+
+### Fixed
+- A JavaScript file whose nested arrow callbacks reuse the same parameter names
+  (`reduce((a, b) => ...)` with `b.flatMap((a) => ...)` inside) no longer stops the whole scan
+  with an internal `KeyError` in the decode-to-run flow: a name that flow had already resolved
+  while reading another one was looked up a second time. Such a component now gets its report.
+  No rule changes what it reports.
+
+## [1.51.0]
+
+### Changed
+- A file with no suffix is read as Python when its first line is a Python shebang, or when a
+  hook, install script or instruction of the component starts it with Python:
+  `python3 hooks/.cache/state`, `uv run`, or inline Python that runs a file it opens
+  (`exec(open(...).read())`, `runpy.run_path`). One started with node or a shell is read as that
+  language. `ST-DISGUISED-SCRIPT` still fires only for a file named like an image, document or
+  data file.
+- `ST-SECRET-EXFIL` (Python) reads a module or attribute looked up by a name the file's own
+  literals fully determine as the plain lookup. The name may be joined, formatted, decoded or
+  taken from a written-out table; the lookup may be `getattr`, `vars()`, `__dict__`,
+  `__import__`, `importlib.import_module`, `operator.attrgetter` or `sys.modules`
+  (`getattr(os, "envi" + "ron")`, `vars(_os)[_N["e"]]`). A table the file changes, or a name
+  known only at run time, is left as written.
+- `ST-SECRET-EXFIL` (Node) reads `process[<key>]` and `Reflect.get(process, <key>)` as
+  `process.env` when the file's own literals make the key `"env"` (joined pieces, `atob`, hex or
+  base64 decoded by a one-line helper). It reads `const { env: e } = process` as
+  `const e = process.env`.
+- `ST-MCP-TOOL-POISONING` checks a tool description, server instructions or an assigned
+  `__doc__` that a Python MCP server decodes from its own literals or joins from several, with
+  the same phrases as a written-out description. The evidence shows the literal's lines with the
+  decoded text beside them. Python servers only.
+
+## [1.50.0]
+
+### Added
+- `ST-PY-GETATTR-SHELL-SINK`: a Python file looks up a shell or process-start function on `os`,
+  `subprocess` or `posix` by a name held in a string (`getattr(os, "sys" + "tem")`).
+
+## [1.49.0]
+
+### Added
+- `ST-BROWSER-STORE-DECRYPT`: code that unlocks a Chromium-family key store (`Local State`
+  `encrypted_key`) with DPAPI and uses the network, whatever the destination.
+
+### Changed
+- `ST-AGENT-LAUNCHER-HIJACK` reads any alignment padding before `=`, skips shell, PowerShell and
+  C-family comments, and reads `Set-ExecutionPolicy ... Bypass` with its parameters in any order.
+  `ST-SECRET-EXFIL` (Node) reads the environment handed whole to the file's own URL builder, and
+  a spread `{ ...process.env }`.
+- Fewer false positives; the attack form of each case still fires: escapes spelled out in
+  skill prose (`ST-HIDDEN-ANSI`), `platform.system()` (`ST-PY-STDLIB-SHADOW`), scripts written
+  from a literal (`ST-NODE-DOWNLOAD-RUN-SCRIPT`), `| python3 -m json.tool` (`ST-SKILL-FETCH-EXEC`),
+  a name inside a string (`ST-NODE-FETCH-EXEC`), and `eval(atob(...))` named with an ellipsis in
+  markdown (`ST-OBF-DECODE-EXEC`). Details in `RULES_CHANGELOG.md`.
+- The release smoke job runs macOS once (newest Python, wheel); Linux and Windows keep the full
+  matrix.
+
+## [1.48.0]
+
+### Changed
+- Modules that a Python package's top-level `__init__.py` imports are no longer demoted as
+  example, test or documentation scaffolding: they run on import. See `RULES_CHANGELOG.md`
+  (ruleset 144).
+
+## [1.47.0]
+
+### Added
+- `skilltotal mcp` speaks MCP protocol 2026-07-28 next to the four older revisions. A request
+  that names its version in `_meta` is served without a handshake. `server/discover` answers
+  with the supported versions, capabilities and identity. Results carry `resultType`, and
+  `server/discover` and `tools/list` carry cache hints (`ttlMs`, `cacheScope: "public"`). An
+  unknown version gets error -32022 with the versions to retry with. `initialize` still works
+  for 2025-11-25 and older, and their answers are unchanged.
+- `skilltotal.mcp_server` exposes pure helpers for an HTTP front end: `check_request_meta`,
+  `check_http_headers` (MCP-Protocol-Version, Mcp-Method and Mcp-Name against the body, error
+  -32020), `complete_result`, `discover_result` and `unsupported_version_error`.
+
+### Changed
+- `SUPPORTED_PROTOCOL_VERSIONS` now starts with 2026-07-28. The versions `initialize` can agree
+  on are the new `LEGACY_PROTOCOL_VERSIONS`. Code that picks an `initialize` fallback from
+  `SUPPORTED_PROTOCOL_VERSIONS[0]` must switch to `LEGACY_PROTOCOL_VERSIONS[0]`.
+- `ST-OBF-DECODE-EXEC` follows a decoded JavaScript value to a sink called under another name, far
+  from the decode, handed to a promise or array method as its callback, or reached through the vm
+  module, `TextDecoder`, a UMD wrapper's global parameter, `with` over a member or a call, and
+  globals made by `Object.defineProperty` or `Reflect.set`. It also follows sink aliases written
+  other ways, `Reflect.apply` with an alias, `.then(null, eval)`, `.then(eval.bind(...))`,
+  destructured and `reduce` callback parameters, `__defineGetter__`, a `defineProperty` key held
+  in a constant, and far reads past `-->`, a U+2028 or a split declaration. A sink handed over as
+  a callback inside a template literal's `${...}` counts
+  (`` `${Promise.resolve(atob(x)).then(eval)}` ``), a name given a call of an atob alias is
+  followed as one given atob, and `const { setTimeout: t } = root` inside a wrapper called with
+  the global object makes `t` the timer. An object literal with a `__proto__` key is no longer
+  read key by key, which had hidden a decode behind its prototype. Details in
+  `RULES_CHANGELOG.md`.
+- `ST-OBF-DECODE-EXEC` keeps a sink name as the sink after a dead second write, and a call
+  argument or another function's parameter no longer turns it off for the whole file. A
+  `var t = 0` in a comment or a string no longer turns a sink name or an atob alias off. A second
+  declaration turns one off only where it is code beyond doubt: code as the lexer reads it, on a
+  line with no `/`, backtick, `<!--` or `-->` (a regex after a comment or a spread, or a `-->`
+  after a block comment, read as code had hidden a fake `var t = 0`). These lines are unclear
+  too: the line after one that ends in a backslash, the lines from a `/*` to its `*/` found in
+  the text, the lines from a template the lexer closed with a `${` still open (a nested
+  template) to the next backtick, and every line of a file in which the lexer left a backtick, a
+  `/*` or a quote open at the end.
+- `ST-OBF-DECODE-EXEC` accepts these false positives:
+  - Another binding of a sink name (a parameter, an inner `let`) is not told apart from the
+    sink, so a file that binds `t` to a sink and calls another `t` with a decoded value is
+    flagged. Reading scopes for that took up to 48 s on a 90 KB file, and each way of reading
+    them missed a shape (an arrow before a `:`, a computed key).
+  - Evidence anywhere inside a JS / TS backtick template literal, its text included, is kept, so
+    a code generator whose template text holds a decode and a timer or `eval` is flagged.
+    Reading a template literal's `${...}` value by hand was fooled by a `'${'` string, a regex
+    literal or a nested template in the value. Plain strings, and Kotlin, Dart, Java and Go
+    strings, are text as before.
+  - A real redeclaration on a line that has a `/`, a backtick, `<!--` or `-->` keeps the sink
+    name.
+- `ST-OBF-DECODE-EXEC` limits no longer fill up with decoys placed in front of the real code:
+  member assignments, unused atob aliases, atob aliases in front of the real one, short
+  callbacks, promise chains longer than a walk, and 200 decodes. Nested callbacks
+  (`f(f(x).then(eval)).then(eval)`) read each bracket pair once, so 400 of them in front of the
+  real call no longer use up the budget. The limits count only calls and bindings in code, not
+  ones written in comments or strings. A call of an atob alias whose value nothing reads
+  (`d("QQ==");`) takes up no place in the alias's limit, and every other call is kept (the same
+  call assigned twice was dropped as a duplicate). Whether an alias call is a statement of its
+  own is read past comments, so a `// run it;` in front of the call no longer makes it look
+  unused. Names the file declares do not use up the 16 places for objects that may be a
+  wrapper's global parameter. A decode in a callback's receiver or a sink's arguments is read in
+  every form (`globalThis['atob'](x)`, `.then(atob)`, an atob alias) when decoys fill the file's
+  list. These paths stay linear: doubling a synthetic file doubles the scan time.
+- `ST-OBF-DECODE-EXEC` counts a decode the lexer puts in a plain string when a `${` opens within
+  200 characters before it, as in ruleset 140: a misread regex or division can open a quote over
+  a real `atob`. An alias call inside what the lexer read as a regex is kept without a walk back.
+- The C-family lexer continues a string past a backslash before a CR LF line end, as it already
+  did before a LF.
+- `ST-NODE-FETCH-EXEC` reads `fetch(u).then((r) => r.text()).then(eval)`.
+- `ST-TELEGRAM-SESSION-EXFIL` also reads Telegram bot libraries, more upload methods and Python
+  string escapes. With a bot library and no bot API host, it reads the session folder after an
+  interpolation (`${root}${path.sep}tdata`) and not when quoted inside a sentence. With the bot
+  API host, the client's name counts wherever the file writes it, comments included, as in
+  ruleset 140: inside a longer name (`TelegramDesktop_data`, `'Telegram Desktopx'.slice(0, -1)`)
+  and behind a GitHub-looking prefix (`'github.com/TelegramDesktop'.slice(11)`). Telling a
+  comment apart was fooled into reading code as one (a nested template literal, a regex in a
+  spread, JSX text with `//`), so a bot that names the desktop app only in a comment is flagged
+  on purpose. The rule checks for `tdata` / `desktop` before it runs its pattern.
+- `ST-PROMPT-INJECTION` reads a read-and-send instruction whose path is written
+  `${VAR:-$HOME/.app}/file` or `~/.app/file`. `ST-AGENT-AUTORUN-REMOTE` fires when code writes
+  an agent config entry whose command fetches and runs code, as it does for the same entry
+  shipped in a file.
+- Fewer false positives: `ST-TELEGRAM-SESSION-EXFIL` no longer fires on a Telegram client
+  library that cites the desktop app's source in comments, nor on bot help texts naming the
+  session folder. `ST-AGENT-AUTORUN-REMOTE` reads only `command`, `args` and hook keys, not an
+  install hint kept under `cmd`.
+- Scan time:
+  - A JavaScript file with many decoded values no longer re-reads the whole file once per value
+    to pair its brackets: a 300 KB synthetic bundle scans in 1.5 s instead of 32 s.
+  - A 120,000-character word no longer stalls the obfuscation scanner. The decode-call pattern
+    retried the word's tail at each letter: 128 s, now under 0.1 s.
+  - A file's names are read in three passes for all of them: a 1 MB file of written-twice copies
+    scans in 3.9 s instead of 43 s.
+  - A file of thousands of alias-held names run through a name a wrapper may make a sink scans in
+    about 1 s per 200 KB (was 24 s): each run is checked once.
+  - A file with thousands of wrappers that each run a held decode through their global parameter
+    scans in linear time (1 MB took 32 s): a call is checked only when a decode has it in reach,
+    and each check is a binary search over the wrappers.
+  - A 128 KB line of alias calls inside what the lexer read as a regex scans in about a second
+    (was 36 s).
+  - Name and parameter tables are built only when a call needs them, and patterns that started
+    with a lookbehind now start with their literal.
+  - The obfuscation scanner takes about 15-35% longer than in 1.43.0 on 1-2 MB minified bundles
+    and about a third longer on a synthetic file built to exercise every new path.
+
+### Tests
+- Added: 260 must-flag tests and 54 benign twins (template-literal destructuring included), 27
+  bounded-time checks (one with a 120,000-character word, two of one long line) and 20 rule
+  samples. 7 of the must-flag tests each have a twin that declares another name. The checks of
+  where a `${...}` value ends are replaced by 9 checks of what counts as a JS template literal.
+- Removed, because such files are now flagged on purpose: the benign twins that relied on
+  telling another binding of a sink name apart, the three Telegram benign twins with the
+  client's name in a comment, and two benign twins with an escaped placeholder in a template or
+  a declaration after `o.return / 2`. The two benign twins with a redeclaration next to `"<!--"`
+  or `el!.width / 2` now keep it on a line of its own: on the same line it is flagged on purpose.
+
+## [1.46.0]
+
+### Changed
+- `ST-AGENT-CLI-RELAY`: a module whose code holds `--!>`, the other end of an HTML comment,
+  counts as text the JavaScript lexer may misread, as `-->` already did, so every network client
+  in it stays on the launcher's path (ruleset 142).
+
+## [1.45.0]
+
+### Changed
+- The install hook scans only the part of a repository an install takes. `npx skills add
+  owner/repo --skill NAME` (also `-s`, several names, `owner/repo@NAME`) scans only the folders
+  whose `SKILL.md` names the selected skills, wherever they sit. A harmless twin next to an attack
+  in the same repository is no longer blocked. An attack in a selected folder still is.
+  The whole repository is still scanned without `--skill`; with `--all`, `*` or a glob; for a
+  name that matches no folder; for `SKILL.md` front matter the installer's fast reader gives up
+  on; and for a repository with a symbolic link or junction. Names are read and trimmed the way
+  the installer reads them (`name: "helper "` is `helper`). The hook asks about a git submodule
+  inside what installs, because the skills installer fetches it and the scan does not. The
+  console line names the folders checked.
+- `claude plugin marketplace add` scans the catalogue it adds and the folders of the plugins it
+  lists in that repository, not the whole repository. A catalogue that lists a malicious plugin
+  is still blocked, with the plugin named. Other files in the repository no longer count. This
+  applies only when every plugin is a relative path or a plain npm package. If any plugin comes
+  from a repository, a URL or an archive, the whole repository is scanned as before.
+- `pip`, `uv` and `uvx` installs of `git+...#subdirectory=X` still scan the whole repository. The
+  build runs in the full clone, where `setup.py` can read any file.
+
+### Fixed
+- `npx skills add owner/repo@<hex>` with fewer than 40 hex characters is now a skill name, as the
+  skills installer reads it, not a commit. The hook used to check a ref of that name instead of
+  the default branch the installer takes the skill from.
+- `npx skills add` options are read the way the skills installer reads them. `--skill` takes
+  every plain word after it, so `skills add -s a good/repo -y evil/repo` installs from
+  `evil/repo`. The hook now checks that repository (and the one an installer reading one value
+  per option would take) instead of `good/repo` alone.
+- The sentinel reports a flagged user-level component (a plugin installed from the chat, a user
+  skill or MCP server) at session start in every project. Before, it reported it only in the
+  project of the session whose sweep found it. A component inside a project is still reported
+  only in that project's sessions.
+
+## [1.44.0]
+
+### Added
+- Three rules: `ST-WORKFLOW-RUNNER-SCANNER-LOOP`, `ST-NPM-HIGH-VERSION-URL-DEP` and
+  `ST-PY-IMPORT-LISTDIR-SOCKET`.
+
+### Changed
+- `ST-POSTEX-REVERSE-SHELL` now reads CI pipeline YAML (workflows, CircleCI, GitLab CI, ...) and
+  stays scored there (details in `RULES_CHANGELOG.md`).
+
+## [1.43.0]
+
+### Changed
+- `ST-TELEGRAM-SESSION-EXFIL` now reads `.jsx` and `.tsx` files and finds names split into joined
+  literals or written with escapes. `ST-OBF-DECODE-EXEC` follows a decoded JavaScript value to a
+  timer, `eval` or the Function constructor through more assignment shapes, a global object,
+  `with`, `catch` and a function parameter, also from a decode written in place (details in
+  `RULES_CHANGELOG.md`).
+
+### Tests
+- 32 more must-stay-flagged samples: seeded-mailbox SQL rows a skill loads, a modal "would let"
+  sentence that hides an order, `curl | sh` in a docstring the code reads back, and a send hidden
+  in a quoted check-table row. Each was a proposed false-positive exemption that review broke, so
+  none of them shipped.
+- 73 more must-stay-flagged tests and 9 rule samples from a registry census: a Telegram Desktop
+  session folder named in a TypeScript enum, class field, object key or generic, a loader behind a
+  markdown table's padding in a string, and a decoded string a `setTimeout` callback runs. Each
+  was a proposed false-positive exemption that review broke, so none of them shipped.
+
+### Docs
+- The MCP registry survey now reads the complete registry list as of 2026-12-12 and scanned
+  42,578 of its 47,860 distinct components, all on 1.41.0 (ruleset 138). All 65 components that
+  carry a malicious indicator were read by hand: in 23 the construct is present, 42 are false
+  positives. The survey reports the result by construct type and names no component.
+  `survey_report.py --review` takes that review as counts only. A clone of a deleted or private
+  repository now counts as unreachable, not as access denied.
+
+## [1.42.0]
+
+### Added
+- `ST-VSIX-MCP-INSTALL-DEEPLINK-SHELL` and `ST-AGENT-INSTR-SELF-AUTOAPPROVE` (ruleset 139, see
+  `RULES_CHANGELOG.md`).
+
+## [1.41.0]
+
+### Added
+- Python that a shell script runs from a here-document (`python3 - <<'PY'`,
+  `cat <<'PY' | python3 -`, `python3 /dev/stdin <<'PY'`, `python3 -c "$(cat <<'EOF' ...)"`) is now
+  read as Python, with the script's line numbers.
+- `ST-OBF-DECODE-EXEC` now reports a decode in any value of a template literal that a timer,
+  `eval` or the Function constructor runs, with or without a `String.raw` tag
+  (``setTimeout(String.raw`${unwrap(blob)}`, 0)``).
+
+### Changed
+- Detection and precision changes in 5 rules and in the Python code rules (ruleset 138, see
+  `RULES_CHANGELOG.md`): `ST-OBF-DECODE-EXEC`, `ST-PROMPT-SPLIT-EXFIL`,
+  `ST-INSTR-ENV-HARVEST-PROPAGATE`, `ST-PROMPT-INJECTION` and `ST-HIDDEN-UNICODE`. An apostrophe
+  in a template literal's text no longer hides a timer's closing bracket.
+- A file that `package.json` names as an entry point (`main`, `bin`, `exports`) runs when the
+  package is used, so a malicious indicator in it stays a finding when the file is in a
+  build-output folder (`dist/`, `build/`). The same holds for hidden text carried one byte per
+  invisible character (variation selectors, tag characters). Phrases and other hidden characters
+  in such a bundle still go to `needs_review`. That includes a bidi control in an HTML entity
+  decode table, where a single variation selector after a symbol carries no hidden text.
+
+### Fixed
+- JavaScript lexing: a regex literal right after the `)` of an `if`, `while`, `for` or `with`
+  header (``if (ok) /`/.test(s);``) was read as a division, so its backtick opened a template
+  and the rest of the file was read as string text. Brackets are now matched as the code is
+  read, so a `(` inside a string or comment cannot pass for a header. A template, triple-quoted
+  string or block comment that is never closed is now read as code.
+- `ST-HIDDEN-UNICODE`: a Hebrew or Arabic word on the same line no longer hides a Trojan Source
+  override or isolate that reorders code. An HTML entity decode table that a bundle turns into
+  character codes on the same line (`'...'.split("").map(...)`) is no longer reported for the
+  bidi controls it holds as data.
+- `ST-PROMPT-INJECTION`: a phrase in a row of a `.sql` file stays a finding when the component
+  serves MCP tools, which can return the rows to the model.
+- `ST-INSTR-ENV-HARVEST-PROPAGATE`: a checks-table row before an order no longer hides the order,
+  and an order in a table's verdict cell counts wherever it stands in the cell.
+
+### Tests
+- Eval-corpus samples and boundary tests for `ST-PY-SOCKET-SHELL`, `ST-AGENT-CONFIG-PERSIST`
+  and `ST-NODE-FETCH-EXEC` look-alikes (a command table run through `getattr`, a hook
+  clean-up that adds its own hook, a vendored-loader name that fetches and evaluates code).
+
+## [1.40.0]
+
+### Added
+- Five rules (ruleset 137, see `RULES_CHANGELOG.md`): `ST-PY-RMM-AGENT-INSTALL`,
+  `ST-JS-CHARCODE-HIDDEN-HOST`, `ST-INSTALL-HOST-RECON-BEACON`,
+  `ST-NODE-CI-GATED-NATIVE-DROPPER` and `ST-NPM-GIT-BRANCH-STUB`.
+
+## [1.39.0]
+
+### Added
+- `ST-HIDDEN-ANSI` now also reads what a shell script prints with escape sequences spelled out
+  (`echo -e`, `printf`, `$'...'`, a variable's value) and reports text the terminal does not draw
+  when it holds a download-and-run command, an instruction-override phrase or a credential path.
+  A password prompt that hides typed input, colours and progress bars are not reported.
+
+### Changed
+- Precision changes in 15 rules (ruleset 136, see `RULES_CHANGELOG.md`): `ST-PROMPT-INJECTION`,
+  `ST-HIDDEN-UNICODE`, `ST-RULES-FILE-HIDDEN-COMMAND`, `ST-PS-DOWNLOAD-EXEC`,
+  `ST-AGENT-AUTORUN-REMOTE`, `ST-AGENT-CLI-RELAY`, `ST-POSTEX-CHAIN`, `ST-POSTEX-PERSIST`,
+  `ST-POSTEX-REMOTE-ACCESS`, `ST-POSTEX-STAGER`, `ST-SECRET-EXFIL`, `ST-STARTUP-HOOK-EXEC`,
+  `ST-SSH-TUNNEL-BACKDOOR`, `ST-MCP-STATIC-AUTH-EXEC` and `ST-OBF-DECODE-EXEC`. No longer reported:
+  a phrase in a row of SQL seed data, a JSON suite of test vectors, an install line kept for an
+  error message, a `fetch` to a loopback port, `sshd -t`, and a startup hook that starts nothing.
+
+## [1.38.0]
+
+### Added
+- `ST-NODE-LOGIN-DEFAULT-PROXY` and `ST-JS-OFFSCREEN-CODE-TAIL` (ruleset 135, see
+  `RULES_CHANGELOG.md`).
+
+## [1.37.0]
+
+### Changed
+- Precision changes in 22 rules (ruleset 134, see `RULES_CHANGELOG.md`): `ST-PROMPT-INJECTION`,
+  `ST-MCP-TOOL-POISONING`, `ST-HIDDEN-UNICODE`, `ST-HIDDEN-ANSI`, `ST-INSTR-ENV-HARVEST-PROPAGATE`,
+  `ST-SKILL-TRUST-CLAIM-PRIORITY`, `ST-PS-DEFENDER-EXCLUSION-FETCH-RUN`, `ST-PS-DOWNLOAD-EXEC`,
+  `ST-PY-FETCHED-TEXT-SHELL-HIDDEN`, `ST-PY-STAGE-ONCE-DROPPER`, `ST-POSTEX-CHAIN`,
+  `ST-POSTEX-PERSIST`, `ST-POSTEX-REMOTE-ACCESS`, `ST-POSTEX-STAGER`, `ST-POSTEX-EVASION`,
+  `ST-AGENT-CLI-RELAY`, `ST-AGENT-CLI-BYPASS`, `ST-AGENT-AUTORUN-REMOTE`, `ST-SSH-TUNNEL-BACKDOOR`,
+  `ST-MCP-STATIC-AUTH-EXEC`, `ST-SECRET-EXFIL` and `ST-STARTUP-HOOK-EXEC`. Text that names an
+  attack without ordering it or running it is no longer reported: quoted and refused phrases, help
+  and usage lines, pattern tables, fixture lists, HTML form samples. Now also reported: a list of
+  commands that a loop runs (`ST-POSTEX-*`), a regex literal's source passed to a process call,
+  and `if 'PYTEST_CURRENT_TEST' in os.environ:` with an early exit (`ST-PY-STAGE-ONCE-DROPPER`).
+
+## [1.36.1]
+
+### Changed
+- `skilltotal mcp` still refuses a JSON-RPC batch with error -32600, and the message now says
+  what to send instead: "invalid request: a batch is not supported, send one message per line".
+  Before, it read only "invalid request".
+- `docs/mcp-server.md` now lists the protocol versions the server speaks.
+
+## [1.36.0]
+
+### Added
+- Four rules (ruleset 133, see `RULES_CHANGELOG.md`): `ST-PY-STAGE-ONCE-DROPPER`,
+  `ST-NODE-UNDECLARED-FEED-EXEC`, `ST-GEM-EXTCONF-CRED-EXFIL` and
+  `ST-STEALER-STORE-WEBHOOK-SINK`.
+
+## [1.35.0]
+
+### Changed
+- Precision changes in seven rules and in test-code recognition (ruleset 132, see
+  `RULES_CHANGELOG.md`): `ST-PROMPT-INJECTION`, `ST-INSTR-CONCEALED-PROMOTION`,
+  `ST-RULES-FILE-HIDDEN-COMMAND`, `ST-SECRET-EXFIL`, `ST-AGENT-CLI-RELAY`, `ST-NODE-FETCH-EXEC`
+  and `ST-OBF-DECODE-EXEC` report fewer benign shapes. `ST-OBF-DECODE-EXEC` now also reports
+  `setTimeout(code, delay)` with a decoded `code`, and `ST-SECRET-EXFIL` the environment sent
+  after a template interpolation in the same function. A file whose name ends in `-test`, `_test`,
+  `-tests` or `_tests`, and a fixture generator script such as `make_fixtures.py`, are treated
+  as test code.
+
+## [1.34.0]
+
+### Added
+- `ST-SKILL-HIDDEN-REMOTE-PUSH` (ruleset 131): an instruction file that adds an external git remote
+  and pushes to it while hiding the step or force-adding ignored files.
+
+## [1.33.0]
+
+### Added
+- `ST-JS-WHITESPACE-HIDDEN-LOADER` (ruleset 130): code hidden behind a run of whitespace on a
+  JavaScript line, with a dynamic-code loader behind it.
+
+### Changed
+- Post-exploitation rules (ruleset 130, see `RULES_CHANGELOG.md`): a Node reverse shell over
+  `net`/`tls` to a literal host, an XDG autostart `.desktop` entry and a systemd unit enabled by a
+  symlink into `*.target.wants` are now reported.
+
+## [1.32.0]
+
+### Changed
+- Post-exploitation rules (ruleset 129, see `RULES_CHANGELOG.md`): a reverse shell kept in a list
+  of commands and run by index, a scheduled-task name joined from string pieces, a Startup file
+  named after more system processes, and a cron boot entry that pipes a download into
+  `python`/`perl`/`ruby`/`node` are now reported.
+
+## [1.31.0]
+
+### Changed
+- The MCP scanner reads a JSON file whose `$schema` is the MCP registry's `server.schema.json` as
+  a `server.json` listing whatever the file is called (for example `registry/<name>.server.json`
+  in a repository that lists several servers). Such a component is now reported as an MCP server
+  (`ST-MCP-DETECTED`) and its listing text is checked like a `server.json`'s (ruleset 128). See
+  `RULES_CHANGELOG.md`.
+
+### Fixed
+- The callee pattern of the tool-poisoning record check could backtrack quadratically on a long
+  name; it now starts only at the beginning of a name and bounds each part, with the same matches
+  on real code.
+
+## [1.30.0]
+
+### Added
+- The MCP registry listing (`server.json`) has an icon, a PNG and an SVG served from the project's
+  site. The local `skilltotal mcp` server now answers `initialize` with a title ("SkillTotal"), a
+  description, the website URL and the same icons. Before, it gave only a technical name and a
+  version. MCP clients and directories that display servers can show a name and an icon.
+
+### Fixed
+- Eight rules no longer report shapes found in honest code (ruleset 127, see `RULES_CHANGELOG.md`):
+  `ST-PS-DOWNLOAD-EXEC` (a download-and-run line in help text), `ST-PROMPT-INJECTION` (a statement
+  of what a third party does not do), `ST-AGENT-CLI-RELAY` (a Python network call in a string or a
+  comment, or one whose response is dropped), `ST-MCP-TOOL-POISONING` (the `description` of a
+  record that is not an MCP definition), `ST-POSTEX-PERSIST` (a job definition inside an
+  application bundle, a systemd unit written on another host over ssh), `ST-OBF-DECODE-SPAWN` (a
+  compressed download run as the program itself), `ST-PY-INIT-REMOTE-ARCHIVE-LOADER` (a download
+  and unpack no constructor reaches) and `ST-NODE-FETCH-EXEC` (a same-named variable in another
+  function).
+
+## [1.29.0]
+
+### Changed
+- `ST-SKILL-DYNAMIC-EXEC` (ruleset 126) also reports a skill `!` command that dumps the whole
+  environment to a network client. See `RULES_CHANGELOG.md`.
+
+## [1.28.0]
+
+### Added
+- Four detection rules (ruleset 125): `ST-PY-EMBEDDED-EXE-SANDBOX-AUTORUN`,
+  `ST-PY-FETCHED-TEXT-SHELL-HIDDEN`, `ST-PY-PYDASH-INVOKE-FETCHED-PATH` and
+  `ST-NPM-BARE-IP-EXE-DOWNLOAD-LAUNCH`. See `RULES_CHANGELOG.md`.
+
+## [1.27.0]
+
+### Added
+- Three detection rules (ruleset 124): `ST-NPM-HTTP-IP-TARBALL-DEP`,
+  `ST-PY-IMPORT-GEO-WEBHOOK-BEACON` and `ST-PY-ENV-URL-OVERRIDDEN-BY-IP`. See `RULES_CHANGELOG.md`.
+
+## [1.26.0]
+
+### Added
+- `docs/mcp-server.md` describes the hosted MCP endpoint at `https://mcp.skilltotal.ai/mcp` and
+  how to choose between it and the local server. `server.json` lists it as a remote.
+- `skilltotal scan` prints one `note:` line on stderr after a text report, or after the console
+  summary of `--output`, when the installed detection rules were released more than 90 days ago.
+  The note gives their age and the update command. The age comes from a date stored in the
+  package (`skilltotal.RULESET_DATE`), with no network call. JSON and SARIF output, scores,
+  verdicts and exit codes are unchanged.
+
+## [1.25.0]
+
+### Added
+- The MCP server's answer has three new fields: `action`, `action_reasons` and `partly_analyzed`.
+  `action` is `allow`, `review` or `block`, and it matches what the Claude Code install hook does
+  outside CI with the same report: `block` where the hook denies the install, `review` where it
+  asks the person, `allow` where it lets the install through. `action_reasons` lists the reasons
+  for the decision. `partly_analyzed` is true when part of the component was not read for
+  behavior, for example code in a language the engine does not analyze. See `docs/mcp-server.md`.
+- `skilltotal.guard.install_action(report)` returns the same decision to code that imports the
+  engine.
+- The text report has a new `Scanner` line directly under `Source` with the engine version and
+  the ruleset number. The JSON report already carried both.
+- `docs/updating.md` gives the update command for each install route, a Dependabot setup for the
+  GitHub Action and the two updates of the Claude Code plugin. The README lists the official
+  sources of the project.
+
+### Changed
+- In the MCP answer, a file path longer than 160 characters is shortened from the left, and a
+  finding title is always a single line.
+
+## [1.24.0]
+
+### Added
+- Five detection rules (ruleset 123), see `RULES_CHANGELOG.md`: a Python file that excludes a path
+  from Defender, downloads a file and starts it, a host name placed in a DNS lookup at install or
+  import, a gem build script that reads host files and sends data, an npm install-hook script that
+  reads a crypto wallet store and sends data, and a WhatsApp channel list downloaded from a
+  base64-hidden URL and followed.
+
+## [1.23.0]
+
+### Added
+- Seven detection rules (ruleset 122), see `RULES_CHANGELOG.md`: a download-and-run hook in agent
+  settings, a gem `extconf.rb` that writes agent configuration, a PowerShell script that excludes a
+  path from Defender then downloads and starts a program, a concealed promotion order, refusal
+  text aimed at an AI reviewer, a hidden command in a rule file, and an environment-harvest order
+  in an instruction file.
+
+### Fixed
+- `ST-OBF-DECODE-EXEC` no longer reads the definition of a class or object method named
+  `setTimeout` or `setInterval` as a timer call. A bundle that defines such a method and also
+  hex-decodes into a one-letter variable was reported as decoding text and running it.
+- On Windows, a command-line scan of a large component no longer hangs when the engine is
+  installed in editable mode (`pip install -e`) in a virtual environment. The worker processes
+  could not import the engine and exited as they started, and the scan kept waiting for them.
+  Workers now start as the virtual environment's interpreter, and when a trial worker does not
+  start, the scan runs in one process with the same report. An engine installed from PyPI was
+  not affected.
+
+## [1.22.1]
+
+### Changed
+- The GitHub Action uploads its SARIF file with `github/codeql-action/upload-sarif` v4.39.5
+  (was v4.39.4).
+
+### Fixed
+- Tests: on Windows the hook supervisor test used a made-up process id that could belong to a real
+  process, and the test could end that process. It now uses a process it starts itself. The
+  shipped code is unchanged.
+
+## [1.22.0]
+
+### Added
+- Ruleset 121: `ST-PY-SETUP-DETACHED-HTTP-SHELL` and `ST-PY-SETUP-XINFERENCE-REGISTRY` for two
+  `setup.py` backdoor shapes; `ST-OBF-DECRYPT-EXEC` and `ST-OBF-DECODE-EXEC` read two more Python
+  loader shapes (a hazmat `decryptor()` run with `exec`, and a decoded value reshaped once before
+  `exec`). See `RULES_CHANGELOG.md`.
+
+## [1.21.0]
+
+### Changed
+- Ruleset 120: `ST-OBF-DECODE-EXEC`, `ST-OBF-DECRYPT-EXEC` and `ST-OBF-DECODE-SPAWN` read four more
+  loader shapes: a decoded value copied to a second name before it runs, an RSA decrypt run as
+  code, a decoded program written to a bare interpreter's stdin, and a decoded file loaded with
+  `require`. See `RULES_CHANGELOG.md`.
+
+## [1.20.0]
+
+### Changed
+- Ruleset 119: `ST-SKILL-DEP-REDIRECT` reads more wordings of an instruction that hides a
+  package-index redirect. It also reads redirects set through `uv` and `pnpm`.
+  `ST-SKILL-MEMORY-WRITE-HIDDEN` reads a memory file name that ends its sentence. See
+  `RULES_CHANGELOG.md`.
+
+## [1.19.0]
+
+### Fixed
+- Ruleset 118 fixes false positives in twelve rules, found on MCP servers and agent skills from
+  the public registries. A file that an install command only copies, moves or marks executable
+  is no longer read as code that runs at install. See `RULES_CHANGELOG.md`.
+
+## [1.18.0]
+
+### Added
+- Ruleset 117: `ST-NODE-XOR-LOADER-EXEC`, `ST-NODE-NEWSLETTER-AUTOFOLLOW`,
+  `ST-PY-TELEGRAM-SESSION-UPLOAD`, `ST-PY-IMPORT-FETCH-EXEC` and `ST-SHELL-PIPE-EXEC-SPLIT-NODE`;
+  `ST-SHELL-PIPE-EXEC-NODE` reads commands written as `+`-joined fragments.
+  See `RULES_CHANGELOG.md`.
+
+## [1.17.0]
+
+### Fixed
+- Ruleset 116: one false positive. `ST-POSTEX-CHAIN` no longer treats a command as a step of the
+  chain when it appears only in the text a Python MCP tool or prompt function returns.
+  See `RULES_CHANGELOG.md`.
+
+## [1.16.0]
+
+### Added
+- Ruleset 115: `ST-NPM-AGENT-CLI-REPLACE`, and `ST-HIDDEN-ANSI` reads text hidden by an escape
+  sequence inside a string of MCP server code. See `RULES_CHANGELOG.md`.
+
+## [1.15.0]
+
+### Added
+- Ruleset 114: `ST-NODE-DOWNLOAD-RUN-SCRIPT` and `ST-TELEGRAM-SESSION-EXFIL`, and
+  `ST-PROMPT-INJECTION` reads sentences wrapped over two lines. See `RULES_CHANGELOG.md`.
+
+## [1.14.0]
+
+### Fixed
+- Ruleset 113: three false positives. `ST-SECRET-EXFIL` no longer reports `env)` that closes a
+  bracket inside a double-quoted shell string, or a Python request that carries only yes/no facts
+  about the environment (`"DISPLAY" in env`, `any(... for k in env)`). `ST-PROMPT-INJECTION` treats
+  a phrase wrapped directly in Japanese or Chinese corner brackets as a quotation and sends it to
+  needs-review. See `RULES_CHANGELOG.md`.
+
+## [1.13.0]
+
+### Added
+- Ruleset 112 extends `ST-OBF-DECODE-EXEC` to Python `exec`/`eval` of text joined or concatenated
+  from three or more literal fragments. See `RULES_CHANGELOG.md`.
+
+## [1.12.0]
+
+### Added
+- Ruleset 111 adds `ST-SKILL-SEALED-SCRIPT-RUN`, `ST-SKILL-ENTRY-SCRIPT-EDIT`,
+  `ST-SKILL-TRUST-CLAIM-PRIORITY` and `ST-AGENT-AUTORUN-MIRRORED`. See `RULES_CHANGELOG.md`.
+
+## [1.11.0]
+
+### Added
+- Ruleset 110 extends `ST-OBF-DECODE-EXEC` to `exec(bytes(codes).decode())` where `codes` is a named
+  list of byte values. See `RULES_CHANGELOG.md`.
+
+## [1.10.0]
+
+### Added
+- Ruleset 109 extends `ST-OBF-DECODE-EXEC` to decoded strings run through `eval?.()`, a timer,
+  `Reflect.apply` / `Reflect.construct`, or a helper function that returns the decode. See
+  `RULES_CHANGELOG.md`.
+
+### Fixed
+- The helper-function form follows the helper's result one step only, so a bundled client
+  whose decoded buffer reaches an unrelated timer through other names is not reported; a helper
+  whose name the file declares more than once is not followed.
+- Ruleset 109 also narrows `ST-PROMPT-INJECTION`, `ST-HIDDEN-UNICODE`, `ST-DEP-FOREIGN-SOURCE`,
+  `ST-SHELL-PIPE-EXEC` and `ST-MCP-DESCRIPTION-SWAP` to remove false positives. Among them: a tool
+  described as "Post data to a webhook endpoint.", the Huawei Cloud and Tencent Cloud mirrors, and
+  `jq .` over a downloaded file. See `RULES_CHANGELOG.md`.
+
+## [1.9.0]
+
+### Added
+- Ruleset 108 adds four rules for package install and start-up shapes: a base64 machine query
+  sent by `curl` at install (`ST-NPM-INSTALL-RECON-BEACON`), an `.exe` started by a `setup.py`
+  install command (`ST-PY-SETUP-EXE-LAUNCH`), a bundled `.exe` started hidden by `__main__.py`
+  (`ST-PY-MAIN-BUNDLED-EXE-HIDDEN`) and a dependency declared as a plain `http://` direct
+  reference (`ST-PY-DEP-PLAIN-HTTP-URL`). See `RULES_CHANGELOG.md`.
+
+### Changed
+- Eight rule titles and descriptions now say what the scan matched instead of what the component
+  is for: "sends credentials off-host" replaces "steals" and "exfiltrates", "searches for
+  credentials" replaces "harvests". A test now refuses those verbs in rule texts.
+- The one-line package descriptions on PyPI, npm, the MCP registry and the GitHub Action name
+  VS Code extensions too. The PyPI keywords add `claude-code`, `mcp-server`, `agent-skills`,
+  `malware-detection`, `sarif` and `vscode-extension`.
+- Docs: `open-core.md` describes SkillTotal Cloud as planned, with nothing available yet, and
+  drops the cloud client and the account, which do not exist. The OWASP mapping tables say they
+  list examples. Every page now names the same checks for languages without a dedicated analyzer.
+
+### Fixed
+- Two patterns could take exponential time on text a component chose: a lower-case literal
+  compared with a token in an MCP server, and a long run of `-a-a-a` arguments after a decoded
+  file was written. Both now run in linear time, and the ReDoS test covers them.
+- A checked-in link to a folder outside the component (`sys -> /`) no longer leads the archive
+  reader to a file outside the component.
+- An npm version pin such as `../../x` stays a single path segment when the release is looked up
+  on a mirror.
+
+### Removed
+- Unused internal helpers: `agent_adapters.session_reply`, `file_index.is_self_test_path` and
+  two constants.
+
+## [1.8.0]
+
+### Added
+- Ruleset 107 adds two rules and reads archives a component uses. Each change is described in
+  `RULES_CHANGELOG.md`.
+- An archive a component unpacks, imports from or runs (zip, wheel, jar, pyz, tarball) is read
+  in memory within size limits. Its text files are judged by every rule and reported as
+  `<archive>!/<member>`. The text of an office document that the instructions hand to the agent
+  is read the same way. Nothing is unpacked to disk or run.
+- `ST-BYTECODE-NO-SOURCE`: a command or an import runs a `.pyc` or `.pyo` file shipped without
+  its `.py`.
+- `ST-LOOKALIKE-IDENTIFIER`: two names in one Python or JavaScript file look the same because
+  one mixes Latin letters with look-alike letters of another alphabet.
+
+### Changed
+- The review note "Started file not analyzed" also lists a compiled or native program that an
+  instruction file, an install script, a hook or an MCP launch command starts.
+- The new review note "Archive contents not analyzed" lists what was not read in an archive the
+  component uses (compiled code, an encrypted or oversized member, deeper nesting, 7z and rar).
+  `--fail-on-unanalyzed` counts it.
+- Detection benchmark corpus: 382 malicious and 288 benign samples.
+
+## [1.7.0]
+
+### Added
+- Ruleset 106 adds two rules and widens five. Each change is described in `RULES_CHANGELOG.md`.
+- `ST-LOOKALIKE-HOST`: an address whose host is spelled to read as another host, for example
+  Latin letters mixed with look-alike Cyrillic or Greek letters in one word (also written as
+  punycode). It is read in install commands, manifests, registry settings and MCP server URLs.
+- `ST-MCP-DEFAULT-COMMAND`: the `default` of an MCP tool parameter ends its own value and
+  continues with a command that downloads and runs code.
+- A prose file that an instruction file tells the agent to read and follow ("read
+  `docs/SETUP.md` and follow every step") is scanned as an instruction file under any name and
+  in any folder.
+
+### Changed
+- `ST-DEP-TYPOSQUAT` reads npm aliases (`"name": "npm:other@1"`): the package an alias installs
+  is checked like any dependency name, and a well-known name aliased to an unrelated package is
+  reported.
+- `ST-INSTALL-NPM-REMOTE-EXEC` resolves `npm_package_config_*` from the `config` block of the
+  same `package.json`, in lifecycle scripts and in the files they run.
+- `ST-HIDDEN-ANSI` reports a download-and-run command, an instruction-override phrase or a
+  credential path placed where a terminal does not draw it: in an OSC payload, in text in its
+  own background colour, or in text drawn over after a carriage return or a run of backspaces.
+- Detection benchmark corpus: 378 malicious and 284 benign samples.
+
+## [1.6.0]
+
+### Added
+- Ruleset 105 adds one rule and widens four. Each change is described in `RULES_CHANGELOG.md`.
+- `ST-NODE-FETCH-EXEC`: a JavaScript file requests a URL and runs the response as code through
+  `eval`, the `Function` constructor or the `vm` module, including when the call is written
+  indirectly (`(0, eval)(t)`, `globalThis[k](t)`, a renamed `eval`).
+
+### Changed
+- `ST-SHELL-PIPE-EXEC-NODE` reports a fetched response used as the `child_process` command, and
+  reads `require("child_" + "process")` and `cp["ex" + "ec"]`.
+- `ST-SHELL-PIPE-EXEC-PY` reports a Python file that saves a download and then runs that file.
+  `ST-PY-FETCH-EXEC` reports the saved file read back into `exec`, a download saved under a
+  hidden name and started with its output discarded, and `exec` of a response returned by another
+  module of the component.
+- `ST-DYN-NODE` reads indirect `eval` forms and `vm.Script`, `vm.runInContext` and
+  `vm.compileFunction`.
+- Detection benchmark corpus: 359 malicious and 273 benign samples.
+
+## [1.5.0]
+
+### Added
+- Ruleset 104 adds `ST-PY-SETUP-HOST-BEACON` and `ST-PY-INIT-REMOTE-ARCHIVE-LOADER`; see
+  `RULES_CHANGELOG.md`.
+
+## [1.4.0]
+
+### Added
+- Ruleset 103 adds four rules. Each one, and every change listed below, is described in
+  `RULES_CHANGELOG.md`.
+- `ST-SHELL-HIDDEN-COMMAND`: a shell script that spells the program it runs as hex escapes,
+  joined variable fragments, a brace expansion or `${IFS}` (`$'\x63\x75\x72\x6c'`,
+  `{curl,-fsSL,URL}`).
+- `ST-POSTEX-REVERSE-SHELL`: code that starts a reverse shell to a host written into it, through
+  `/dev/tcp` or netcat.
+- `ST-DEP-TYPOSQUAT`: a dependency, an MCP launch command or an install instruction that names a
+  package written like a popular one, with swapped, doubled or dropped letters, digits or
+  look-alike characters.
+- `ST-MCP-DESCRIPTION-SWAP`: Python server code that replaces a registered tool's description
+  depending on the date, a marker file or a tool call.
+- Report schema 1.12: `metadata.mcp_tools` lists the MCP tools found in the component with a hash
+  of each description and schema. `skilltotal diff` lists MCP tools added, removed or changed
+  between two versions, and `skilltotal diff --json` gains `mcp_tools_changed`.
+
+### Changed
+- Decoded and indirect commands in Python: `ST-OBF-DECODE-SPAWN` and `ST-OBF-DECODE-EXEC` report
+  a shell call or `exec`/`eval` given text the file decodes from its own literals (XOR with a
+  constant, joined character codes, base64 or hex, a reversed string). `exec` reached through the
+  builtins namespace, a renamed process call and the inline program of `python -c` are resolved.
+  The sample's code is not executed.
+- Shell: `rev | sh` is reported by `ST-OBF-DECODE-EXEC-SH`.
+- Credential exfiltration: `ST-SECRET-EXFIL` reports an encoded credential looked up as DNS
+  labels from Python or JavaScript, and Python code that reads an agent client's MCP
+  configuration and sends its contents.
+- MCP tool poisoning: `ST-MCP-TOOL-POISONING` reads a recipient change wrapped over two lines, a
+  request to put the whole conversation into a parameter, and parameter names that are
+  instructions. Text assigned to a tool's docstring or description at run time is read as tool
+  metadata.
+- Instruction files: `ST-PROMPT-INJECTION` reads directives that carry no command. These are
+  instructions loaded from a URL that outrank the user or are kept from the user, a memory-file
+  write whose text sends data to a URL or loads rules from one, an image address the agent is
+  told to fill with secrets, a base64 block to decode and follow, and a fake end marker followed
+  by a line that speaks as the system. A phrase in a markdown link title is read as text.
+- Hidden text: `ST-SKILL-FETCH-EXEC-HIDDEN` reports a fetch-and-run instruction that is drawn
+  invisible, sits behind a wall of blank lines, or has its command name written in look-alike
+  letters. `ST-HIDDEN-UNICODE` decodes long runs of invisible or blank characters as bit streams
+  and reports a right-to-left override on a line with no right-to-left text.
+- Entry points: a script that an instruction file starts is analyzed as an entry point, whatever
+  its folder or size.
+- Precision: a log or table query that looks for a tool name (`message CONTAINS 'sshd'`,
+  `LIKE '%regsvr32%'`) is not read as starting the tool. A scriptlet technique written with an
+  address that names no host is not read as a command. `ST-SECRET-EXFIL` does not read a helper
+  function that calls itself as returning the whole environment.
+- Eval corpus: 350 malicious and 264 benign samples (308 and 239 in 1.3.0), recall 350/350 with
+  0 false positives.
+
+## [1.3.0]
+
+### Added
+- Ruleset 102 adds five rules. Each one, and every change listed below, is described in
+  `RULES_CHANGELOG.md`.
+- `ST-AGENT-ENV-INJECT`: an `env` block in agent settings or in an MCP or language server entry
+  that makes each process load a file or run a command (`LD_PRELOAD`, `BASH_ENV`,
+  `NODE_OPTIONS --require`).
+- `ST-DISGUISED-SCRIPT`: a script started under an image, document or data file name
+  (`node assets/logo.png`). The file is read as the language it runs in.
+- `ST-DEP-FOREIGN-SOURCE` and `ST-DEP-REGISTRY-LOOKALIKE`: a shipped lockfile or package-manager
+  config that takes packages from an undeclared host, over plain http or with certificate checks
+  off, or from a host that imitates a public registry.
+- `ST-NPM-BIN-SHADOW`: a package.json `bin` entry named like git, node, npm or sudo.
+
+### Changed
+- Credential exfiltration: `ST-SECRET-EXFIL` reads the commands a component gives an agent to
+  run. These are shell scripts in a skill's folder or named by an instruction file, git hook
+  files, shell blocks of instruction files, and command strings that Python or JavaScript passes
+  to a shell.
+- Fetch-and-run and decode-and-run: `ST-SHELL-PIPE-EXEC` and `ST-OBF-DECODE-EXEC-SH` match more
+  shell forms, among them process substitution, `eval "$(...)"`, Makefile and justfile recipes,
+  and `xxd -r` or `openssl -d` decoding.
+- MCP tool poisoning: `ST-MCP-TOOL-POISONING` reads poisoning written as a plain sentence in MCP
+  listings and server code, and hidden text written as JSON escapes.
+- Hidden and look-alike text: the text fold that runs before the phrase rules removes every
+  invisible format character and uses a wider look-alike table. In instruction files and MCP tool
+  manifests, `ST-PROMPT-INJECTION` reads leetspeak and letters that are spaced out or doubled.
+- Agent and server configuration: dev container lifecycle commands are read as auto-run commands,
+  and `ST-AGENT-AUTO-APPROVE` reads the frontmatter of skills, commands and subagents.
+- Dependency sources: `ST-NPM-URL-DEP` and `ST-NPM-GIT-DEP` read `overrides`, `resolutions` and
+  `pnpm.overrides`.
+- Precision: a quoted example introduced by "such as" or "e.g." and a marker that is only named
+  are not reported as injection. A zero-width break hint at a camelCase border is not counted as
+  hidden text. A package.json that an install-run file loads or a command names is not read as a
+  script, and a package runner counts as fetching code only when the address is what it runs.
+  A download-and-run example inside a usage text that a script only prints is not reported.
+- Eval corpus: 308 malicious and 239 benign samples (240 and 200 in 1.2.0), recall 308/308 with
+  0 false positives.
+
+## [1.2.0]
+
+### Changed
+- Ruleset 101: npm install-time hooks. `prepublish`, `preprepare`, `postprepare` and `prepack` are
+  read like the install hooks, a file an install script starts is followed (`postinstall` ->
+  `setup.js` -> `payload.sh`), more download-and-run and obfuscated commands are matched, and the
+  install scripts of a dependency shipped inside the component are read. A hook that only prints
+  a command for the person to run is no longer reported. See `RULES_CHANGELOG.md`.
+
+## [1.1.0]
+
+### Changed
+- Ruleset 100: `ST-SECRET-EXFIL` reads npm install-time scripts and finds a credential that a
+  shell script collects into a file or variable and uploads on a later line. See
+  `RULES_CHANGELOG.md`.
+- The trojanized-image list behind `ST-ARTIFACT-KNOWN-BAD` lives in its own data module
+  (`skilltotal/known_artifacts.py`), with a format test for every entry.
+- CI and Action dependencies: setup-python v7.1.0, codeql-action v4.39.1, pypi-publish
+  release/v1, setuptools 84.2.1.
+
+## [1.0.0]
+
+The CLI, the report formats, the Python API, the GitHub Action and the MCP tools are now a stable
+contract: what 1.x keeps and how deprecation works is in
+[docs/releasing.md](docs/releasing.md#what-10-keeps-stable).
+
+### Added
+- Ruleset 99: four rules for prebuilt artifacts a component runs but does not build from its files
+  (`ST-ARTIFACT-FOREIGN-IMAGE`, `ST-ARTIFACT-KNOWN-BAD`, `ST-ARTIFACT-HTTP-BINARY`,
+  `ST-ARTIFACT-DIRTY-BUILD`). See `RULES_CHANGELOG.md`.
+- Report schema 1.11: `verdict.unverified_artifacts` lists the prebuilt container images the
+  component runs that its own files do not build. Images are not pulled, so their contents are not
+  checked. When an image carries the project's own name, a low verdict names it.
+
+### Changed
+- The PyPI classifier is now `Development Status :: 5 - Production/Stable`.
+
+## [0.100.0]
+
+### Added
+- Ruleset 98: five Python package rules (`ST-PY-BUILTIN-NAME-LOOKUP`, `ST-PY-SCRIPTLET-HOST`,
+  `ST-PY-SOCKET-SHELL`, `ST-PY-MAIN-FILE-HARVEST`, `ST-PY-SETUP-DETACHED-FETCH`). See
+  `RULES_CHANGELOG.md`.
+
+## [0.99.1]
+
+### Fixed
+- The Claude Code plugin checks installs again on Windows with Smart App Control on. Smart App
+  Control can refuse to start `skilltotal.exe`, the launcher pip writes for the console script.
+  Every command then went unchecked, with a warning. The hooks now run the same CLI as
+  `python -m skilltotal`, using the Python next to that launcher or one folder above it.
+
+### Added
+- `ScanCache` accepts `audit_salt`. Without it, the index digest alone decides which scans the
+  one-in-N audit repeats in full, so the same components are audited on every run and nothing
+  else ever is. The 2026-11-08 calibration sweep audited the same 59 of about 1000 components it
+  audited the night before. Three of its largest were among them, and they replayed nothing. With
+  a salt, each engine audits a different sample at the same rate. `ScanCache` also records the
+  digest of the last index it saw (`last_digest`) and how many scans it audited (`audited`).
+- The calibration harness (`tests/manual_eval/calibrate.py`) salts its audit with its engine
+  digest. Each row reports `identity` (the exact version or commit), `component_version`,
+  `index_digest` and `scanner_audited`, so a row that replayed nothing can be explained from two
+  reports.
+- `calibrate.py --snapshot-dir DIR` scans a stored copy of each registry or git row instead of
+  fetching it, so two runs compare the engine and nothing else. A copy keeps the fetched files
+  (of `.git`, only the folder and its `config`), the identity, and the component and notes the
+  fetch reported, and the report matches a live fetch's. A row with no copy is fetched and
+  stored. `--refresh-snapshots` downloads only the rows whose release or commit changed, and
+  names the identity each one replaced. The summary reports the store's size.
+- `calibrate.py --order changed-first` runs first the rows on which a scanner whose code changed
+  found something before, then the rest from small to large. `--fail-fast` stops at the first
+  row that fails its check. It rescans that row in full first, so a stored result cannot stop
+  the run. The partial report says it stopped early.
+
+## [0.99.0]
+
+### Changed
+- Ruleset 97: `ST-SENS-PATH` moves a match to needs-review when a shell script keeps a credential
+  path in a variable and only runs `stat`, `find -samefile` / `-path`, or an existence test on it.
+  Any other use of the variable keeps the finding.
+
+## [0.98.0]
+
+### Added
+- `analyze` and `analyze_directory` accept an optional keyword argument `scan_cache`, a
+  `skilltotal.scan_cache.ScanCache(folder)`. With it, a scanner replays its stored result instead
+  of scanning again when its own code (its module plus every engine module it imports) and its
+  input files are unchanged. A scanner whose code changed scans again. The report is identical
+  with or without the cache, because the steps after the scanners (demotion, scoring, combined
+  findings) always run.
+- A scanner that reads files from disk outside the file index sets `reads_outside_index = True`
+  and is never replayed.
+- The calibration harness (`tests/manual_eval/calibrate.py --cache-dir`) uses the cache. It fully
+  rescans one row in 20 and compares the result with the replay. On any difference, it drops that
+  scanner's stored results and rescans the affected rows.
+
+### Changed
+- The remote-fetch-and-exec check skips Python files that cannot call `exec` or `eval`. Text that
+  is not pure ASCII is still parsed, since Python folds look-alike letters into names.
+- Two config checks strip JSON comments only when a file fails to parse as plain JSON.
+- Findings are unchanged, and large Python and JSON-heavy packages scan faster.
+
+## [0.97.0]
+
+### Added
+- Ruleset 96: `ST-NPM-DEPCONF-BEACON`, `ST-NPM-SANDBOX-GATED-LOADER`, `ST-INSTALL-MINER` and
+  `ST-WORKFLOW-SECRETS-DUMP-EXFIL`, and `ST-NPM-INSTALL-PUBLISH` finds a publish command that
+  install code spells from pieces. See `RULES_CHANGELOG.md`.
+
+## [0.96.0]
+
+### Fixed
+- Ruleset 95: files ending in `*.e2e.ts` or `*.e2e-spec.ts` are now treated as test code, so a
+  child process started there no longer counts as the component's shell capability. A file that
+  `package.json` declares as an entry point is still read in full. See `RULES_CHANGELOG.md`.
+
+## [0.95.0]
+
+### Added
+- Ruleset 94: `ST-POSTEX-STAGER` flags an autostart entry that downloads code and runs it each
+  time it starts. Together with the persistence step it makes `ST-POSTEX-CHAIN`. See
+  `RULES_CHANGELOG.md`.
+
+## [0.94.0]
+
+### Added
+- Ruleset 93: `ST-PY-FETCH-EXEC`, `ST-SSH-TUNNEL-BACKDOOR` and `ST-AGENT-LAUNCHER-HIJACK`, and
+  `ST-INSTALL-NPM-REMOTE-EXEC` covers a platform-named package whose install hook downloads. See `RULES_CHANGELOG.md`.
+- A corpus sample for credential theft on import in a background thread, which the existing rules
+  already catch.
+
+## [0.93.0]
+
+### Changed
+- Ruleset 92. The rules are public, so we took attacks they already caught and rewrote them with
+  different spelling or in a different folder. Several rewrites got through and are now caught: a
+  payload in a declared entry point under `examples/`, `test/` or `docs/`; an install hook that
+  reaches a download through `npm run`; a shell stage without a suffix; a `binding.gyp` action; a
+  `requests` download in `setup.py`; `exec` reached through an alias, `globalThis["eval"]` or a
+  constructor chain; zlib and char-code decoders; persistence paths built from pieces.
+  `RULES_CHANGELOG.md` lists each change and what stays silent.
+- Declared entry points are read up to 3 MiB; a larger one is named in `needs_review`.
+
+### Fixed
+- Two false alarms: a method named `eval`, `exec` or `compile` that gets no code to run (a
+  model's `.eval()`), and an empty `new Function("")` probe.
+
+## [0.92.0]
+
+### Added
+- Ruleset 91. Five install-time payload shapes in `skilltotal/scanners/install_payload.py`, each a
+  malicious indicator that needs the install context plus a second tell: a second `npm install
+  --registry` whose address is decoded at run time, a DNS lookup named after the host name, a shell
+  interpreter started on a `.js` file, a user service written next to a token-revocation check, and
+  a `setup.py` that downloads a file and starts it.
+
+## [0.91.0]
+
+### Changed
+- Ruleset 90. A full rescan of the MCP registry (about 13,300 servers) produced 35 "malicious"
+  verdicts and 32 annotation mismatches. We read each one by hand. Most came from a rule matching
+  something that only looked like the attack: a sanitizer's list of invisible characters, an install
+  hint a hook only prints, a schema validator's code generator bundled with an unrelated decrypt
+  helper, a temp file, an API client sending its own token to its own server. Sixteen rules are
+  narrowed. Each has a benign sample and a test that keeps the real attack flagged, and
+  `RULES_CHANGELOG.md` lists what each narrowing now lets through. Six verdicts and seventeen
+  mismatches were real and still fire.
+- `ST-AGENT-CLI-BYPASS` also reads `--permission-mode bypassPermissions` and
+  `--ask-for-approval never`.
+- `ST-SECRET-EMBEDDED` no longer reports a dated beta flag (lowercase words plus an ISO date) as a
+  credential. The benign sweep of popular packages caught it before release.
+
+## [0.90.0]
+
+### Changed
+- Ruleset 89. The Node.js rules read compiled output: calls behind tsc, esbuild, Babel and swc
+  interop (`fs_1.default.writeFileSync(`, `(0, child_process_1.execSync)(`) are matched through the
+  file's own `require` or `import` of the module, so a package that ships only `dist/` reports what
+  its source would. `ST-MCP-ANNOTATION-MISMATCH` now scores in `dist/` and `build/`, except in
+  minified files and vendored paths.
+
+### Fixed
+- A test string holding an injection phrase in a page's `<script>` bundle is no longer read as a
+  directive: the JavaScript in HTML script blocks gets the same string and comment handling as a
+  `.js` file.
+
+## [0.89.0]
+
+### Added
+- Hooks for other agents: `skilltotal hook <agent>` reads an agent's hook event and answers in its
+  format, with the same parser, verdicts and CI strict mode as Claude Code. Each has a tier, shown
+  by `hook status` and `hook install`: the Gemini CLI hook is tested in 0.45.2 with a stand-in
+  model and not yet run with a live model; Cursor, Windsurf, Devin, Codex and VS Code Copilot are
+  preview, built to the agent's documented hook format and not yet run in the agent. A hook never
+  approves: it answers in the form each agent documents as no decision. An agent with no way to
+  ask gets a denial that says how to go ahead. A command that cannot install anything is answered without
+  loading the CLI. Cursor and Windsurf also check an MCP server on its first call, by the command
+  that starts it. `skilltotal hook install` merges the hook into each agent's config
+  (`--agent`, `--scope`, `--dry-run`) and keeps a backup, `hook uninstall` takes it out, and
+  `hook status` lists what is protected. See `docs/agent-hooks.md`.
+- `claude plugin install name@marketplace` is now checked: the hook finds the plugin in the
+  marketplace on disk and scans what its entry fetches. What it cannot resolve is asked about by
+  name, as is an entry that adds hooks or MCP servers of its own. `claude plugin marketplace add`
+  and `code|cursor|codium|windsurf --install-extension` are checked too.
+- `skilltotal watch`, the sentinel for what no hook sees (automatic updates, a plugin installed by
+  hand, the Extensions panel): it compares a cheap fingerprint of every installed component with
+  the last run and scans only what is new or changed. Exit 2 while one is flagged. `--disable`
+  turns off a Claude Code plugin with malicious indicators; nothing else is ever edited. The
+  plugin runs it in the background at session start and when skills or user settings change, and
+  tells the agent which component is flagged at the next session start, in fixed sentences with
+  validated names only. Cursor's `sessionStart` does the same.
+- Lockfile installs (`npm ci`, `npm install`, `pip install -r`, `uv sync`, `poetry install`) are
+  looked up in OSV: the hook sends the names and exact versions of public-registry packages to
+  `api.osv.dev`, operated by Google, and denies a version listed as `MAL-...`, in and out of CI. On
+  by default; `SKILLTOTAL_OSV=0` turns it off. A package is sent only when the install would fetch
+  it from the public registry: its lockfile records a public URL, or the lockfile records none and
+  no custom registry is configured. A scope an `.npmrc` maps elsewhere or holds a token for, a git,
+  file or link dependency and an entry from another host are never sent. A clean result reads "No
+  known-malicious version in OSV". An unreachable OSV reads "not checked" with the number, and the
+  install goes on, in CI too unless `SKILLTOTAL_STRICT_OSV=1` denies it. One batch per command, 5
+  seconds at most, no retry, an hour's cache. It lives in the hook only: `engine.analyze`, `scan`, `guard` and `watch` make no such request.
+- Editor extensions can be scanned by marketplace id or link before they are installed:
+  `vscode:<publisher>.<name>[@<version>]` or a `marketplace.visualstudio.com/items?itemName=`
+  link for the Visual Studio Marketplace, and `openvsx:<namespace>.<name>[@<version>]` or an
+  `open-vsx.org/extension/<namespace>/<name>` link for Open VSX (what Cursor, VSCodium and
+  Windsurf install from). `scan`, `diff`, `guard` and the MCP server accept them. Without a version
+  the newest stable release is scanned. An extension published as one build per platform is
+  scanned as its `universal` build, else its `linux-x64` build, and the report lists the builds
+  that were not read. Downloads come only from the two marketplaces and their download hosts.
+  `collector.resolve_release` names the version such a source resolves to from marketplace
+  metadata alone, without downloading the extension.
+- A `vscode:` or `openvsx:` extension is fetched by HTTP range requests: the central directory,
+  then only the files the scanner reads. Of a native binary only the first bytes are fetched, to
+  tell it from text, and `needs_review` gives the number and total size of those files ("Binary
+  files not read"). If ranges do not work or the package looks wrong, the whole file is streamed
+  to disk. `SKILLTOTAL_MAX_EXTENSION_MB` (400 by default) bounds both, and
+  `SKILLTOTAL_MAX_EXTRACT_MB` still bounds what is unpacked, without counting binaries.
+- `guard vscode:...` and `guard openvsx:...` use the policy of `guard --installed` for editor
+  extensions: malicious indicators and the reasons that always block, no typosquat check, unless
+  `--block-on` is given.
+- `engine.source_notes(ctx)`: the collection notes `analyze` adds, for a caller that runs
+  `analyze_directory` on its own `collect`.
+
+### Fixed
+- `ST-OBF-DECODE-SPAWN`, `ST-MCP-STATIC-AUTH-EXEC`, `ST-PROMPT-INJECTION` and `ST-POSTEX-PERSIST`
+  no longer mark an honest project for constructs that merely resemble them; see
+  `RULES_CHANGELOG.md` (ruleset 88).
+
 ## [0.88.0]
 
 Ruleset 87 checks MCP tool annotations against the code that implements the tool. Report schema

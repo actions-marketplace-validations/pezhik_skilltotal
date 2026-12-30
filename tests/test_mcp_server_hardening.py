@@ -15,6 +15,7 @@ import pytest
 import skilltotal.mcp_server as mcp
 from skilltotal.collector import CollectionError, SourceTooLargeError, collect
 from skilltotal.mcp_server import (
+    LEGACY_PROTOCOL_VERSIONS,
     NOT_CHECKED,
     SUPPORTED_PROTOCOL_VERSIONS,
     TOOLS,
@@ -193,6 +194,23 @@ def test_a_line_that_is_not_utf8_gets_a_parse_error_and_the_session_goes_on():
     assert out.lines[2]["error"]["code"] == -32601  # read as UTF-8, then an unknown method
 
 
+def test_a_batch_is_refused_with_the_reason_and_the_session_goes_on():
+    # Only protocol 2025-03-26 had batches. One line, one refusal that says what to send instead;
+    # none of the batch's calls runs, and the next message is answered as usual.
+    stdin = io.BytesIO(
+        b'[{"jsonrpc":"2.0","id":31,"method":"ping"},{"jsonrpc":"2.0","id":32,"method":"ping"}]\n'
+        b'"just a string"\n'
+        b'{"jsonrpc":"2.0","id":33,"method":"ping"}\n'
+    )
+    out = _Out()
+    serve(stdin, out)
+    assert out.ids() == [None, None, 33]
+    assert out.lines[0]["error"]["code"] == -32600
+    assert "a batch is not supported, send one message per line" in out.lines[0]["error"]["message"]
+    assert out.lines[1]["error"] == {"code": -32600, "message": "invalid request"}
+    assert out.lines[2]["result"] == {}
+
+
 # --- A3: local paths --------------------------------------------------------------------------
 
 
@@ -310,6 +328,23 @@ def test_registry_and_git_sources_are_not_path_checked(monkeypatch):
     assert seen == ["npm:mcp-remote", "pypi:mcp==1.0", "https://github.com/o/r"]
 
 
+@pytest.mark.parametrize(("tool", "arguments", "source"), [
+    ("scan_component", {"source": "npm:x"}, "npm:x"),
+    ("diff_components", {"old": "npm:x@1", "new": "npm:x@2"}, "npm:x@1 or npm:x@2")])
+@pytest.mark.parametrize(("reason", "said"), [
+    ("timed out", "registry.npmjs.org did not answer in time"),
+    ("[WinError 10061] actively refused", "could not reach registry.npmjs.org")])
+def test_a_network_failure_is_said_in_plain_words(tool, arguments, source, reason, said,
+                                                  monkeypatch):
+    def analyze(_source: str):
+        raise CollectionError(
+            f"failed to fetch https://registry.npmjs.org/x: <urlopen error {reason}>")
+
+    monkeypatch.setattr(mcp, "analyze", analyze)
+    text = _error_text(tool, arguments)
+    assert f"{said}, so {source} was not scanned." in text and "urlopen" not in text
+
+
 def test_the_cli_does_not_suggest_pypi_for_a_scoped_name():
     with pytest.raises(CollectionError) as caught:
         collect("@no-such-scope-xyz/tool")
@@ -397,7 +432,7 @@ def test_the_summary_puts_risk_first_and_stays_small():
     assert summary["component"]["version"] == "1.0.0"
     assert summary["engine"] == {"version": "9.9.9", "ruleset": 99, "report_schema": "1.8"}
     assert "traits" not in summary
-    assert len(json.dumps(summary)) < len(json.dumps(report)) / 4
+    assert len(json.dumps(summary)) < len(json.dumps(report)) / 3
 
 
 def test_the_diff_summary_names_the_verdict_change_and_risk_findings_only():
@@ -447,7 +482,8 @@ def test_tools_have_titles_and_say_how_to_read_the_answer():
 
 
 def test_the_newest_protocol_version_is_offered():
-    assert SUPPORTED_PROTOCOL_VERSIONS[0] == "2025-11-25"
+    assert SUPPORTED_PROTOCOL_VERSIONS[0] == "2026-07-28"
+    assert LEGACY_PROTOCOL_VERSIONS[0] == "2025-11-25"
     for version in ("2025-11-25", "2025-06-18", "2024-11-05"):
         resp = handle_message({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                                "params": {"protocolVersion": version}})

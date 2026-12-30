@@ -1,4 +1,4 @@
-"""The accept file (--accept / --write-accept) of `guard` and `inventory`.
+"""The accept file of `guard` (--accept / --write-accept) and `inventory` (--accept).
 
 A reviewed false positive on an installed component used to block a scheduled sweep every day,
 and the only way out was turning the check off. An accept entry names one component at one exact
@@ -248,7 +248,7 @@ def test_no_scan_takes_no_accept_file(tmp_path, capsys):
 def test_inventory_shows_the_acceptance_in_text_json_and_sbom(fake_home, tmp_path, capsys):
     _install(fake_home)
     path = tmp_path / "accept.json"
-    assert main(["inventory", "--write-accept", str(path)]) == EXIT_OK
+    assert main(["guard", "--installed", "--write-accept", str(path)]) == EXIT_OK
     capsys.readouterr()
     _fill(path, expires="2999-01-01")
 
@@ -311,6 +311,17 @@ def _package(root: Path, version: str) -> Path:
                                                    "main": "index.js"}), encoding="utf-8")
     (root / "index.js").write_text(DECODE_EVAL_JS, encoding="utf-8")
     return root
+
+
+@pytest.mark.parametrize(("source", "key"), [
+    ("vscode:Acme.Tiny@1.2.3", "vscode:acme.tiny"),
+    ("https://open-vsx.org/extension/acme/tiny/1.2.3", "openvsx:acme.tiny"),
+    ("https://marketplace.visualstudio.com/items?itemName=acme.tiny", "vscode:acme.tiny"),
+])
+def test_an_extension_source_is_one_key_however_it_is_written(source, key):
+    from skilltotal.accept import source_key
+
+    assert source_key(source) == key
 
 
 def test_guard_source_accepts_by_source_and_version(tmp_path, capsys):

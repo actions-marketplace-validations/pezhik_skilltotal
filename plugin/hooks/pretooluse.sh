@@ -19,12 +19,41 @@
 # may have missed what newer releases read (an encoded or computed install): that is said, and in
 # CI denied.
 
+# Python puts PYTHONPATH in front of its own library and of the installed CLI, and reads `.` or an
+# empty element in it as the current folder, which here is the project: a `skilltotal` or `json`
+# folder in it would run in place of the CLI. A relative PYTHONHOME, PYTHONUSERBASE or
+# PYTHONPYCACHEPREFIX does the same.
+unset PYTHONPATH PYTHONHOME PYTHONPYCACHEPREFIX
+case ${PYTHONUSERBASE:-} in /*|?:*) ;; *) unset PYTHONUSERBASE ;; esac
+
 # The hook protocol this wrapper needs (skilltotal.cli.HOOK_PROTOCOL; a test keeps the two equal):
 # a CLI that speaks an older one, or knows no --protocol at all, fails on it.
 PROTOCOL=2
 INSTALL="To fix it, install the skilltotal CLI (pipx install skilltotal or pip install skilltotal)."
 UPDATE="update the skilltotal CLI (pipx upgrade skilltotal or pip install -U skilltotal)"
 FIX="To fix it, $UPDATE."
+
+# Runs the CLI. Windows Smart App Control, on by default on new Windows 11 installs, refuses to
+# start the unsigned launcher pip writes for a console script (skilltotal.exe): the shell answers
+# 126 and nothing runs, so every install would go unchecked. The Python that launcher belongs to is
+# signed and runs the same CLI; it sits in the launcher's folder (a virtual environment's Scripts) or
+# the one above it (a system install's Scripts). Never plain `python -m`: that looks for the module
+# in the current folder first, which is the project, and a `skilltotal` folder in it would run. The
+# current folder is the empty entry of sys.path; it goes before anything but `sys` is imported.
+RUN='import sys; sys.path[:] = [p for p in sys.path if p]; import runpy; runpy.run_module("skilltotal", run_name="__main__", alter_sys=True)'
+st() {
+  skilltotal "$@"
+  st_rc=$?
+  [ "$st_rc" -eq 126 ] || return "$st_rc"
+  st_dir=$(dirname "$(command -v skilltotal)")
+  for st_py in "$st_dir/python.exe" "$st_dir/../python.exe" "$st_dir/python" "$st_dir/../python"; do
+    if [ -f "$st_py" ]; then
+      "$st_py" -c "$RUN" "$@"
+      return $?
+    fi
+  done
+  return 126
+}
 
 # Words that send a command to the parser (tests/test_plugin_prefilter.py reads this list). A word
 # with `=` in front must stand alone (after every character but a letter or digit is read as a
@@ -34,7 +63,7 @@ TRIGGERS="np bun yarn pip =uv =uvx poetry pdm pipenv corepack conda mamba rye pi
 deno hatch tox nox python =py =py2 =py3 node perl ruby php osascript
 =sh bash zsh dash ksh fish pwsh powershell cmd =exec eval iex invoke source trap alias
 curl wget =irm =iwr download webclient http base xxd openssl printf decode atob uudecode
-clone claude codex gemini skill smithery mcp"
+clone claude codex gemini skill smithery mcp extension"
 
 # CI strict mode, read the way the CLI reads it: SKILLTOTAL_STRICT=0/false/no/off turns it off and
 # any other non-empty value on (1/true/yes/on, or a typo: a typo must not loosen a gate); otherwise
@@ -72,6 +101,11 @@ looks_like_install() {
     *npm*|*npx*|*pnpm*|*yarn*|*bun*|*pip*|*uv*|*python*|*"py "*|*mcp*) return 0 ;;
     *poetry*|*pdm*|*conda*|*mamba*|*curl*|*wget*|*irm*|*iwr*|*iex*|*invoke-*) return 0 ;;
     *downloadstring*|*downloadfile*|*webclient*) return 0 ;;
+    *corepack*|*"rye "*|*pixi*|*volta*|*easy_install*|*deno*|*hatch*|*tox*|*nox*) return 0 ;;
+    # Agent plugins, skills and extensions, and a repository.
+    *" plugin"*install*|*" plugin"*marketplace*|*" plugin"*" add"*|*" plugin"*" update"*) return 0 ;;
+    *" extension"*install*|*install-extension*|*" skill"*install*|*" skill"*" add"*) return 0 ;;
+    *smithery*|*"git "*clone*) return 0 ;;
     # A command decoded and run: `... | base64 -d | sh`, FromBase64String, `certutil -decode`,
     # `powershell -EncodedCommand ...` (any prefix of it, down to `-e`).
     *base64*|*certutil*|*powershell*" -e"*|*pwsh*" -e"*|*powershell*" /e"*|*pwsh*" /e"*) return 0 ;;
@@ -263,7 +297,7 @@ answer_with_version() {
   plugin_version
   if [ -z "$theirs" ] && [ -n "$mine" ] && { [ -n "$answer" ] || [ -z "$plain" ]; }; then
     # A CLI that predates the version line: asked for it separately.
-    first=$(skilltotal --version 2>/dev/null)
+    first=$(st --version 2>/dev/null)
     first=${first%%"$NL"*}
     case $first in
       'skilltotal '*)
@@ -300,7 +334,7 @@ if plain_command; then
   plain=1
   strict || exit 0
 fi
-if answer=$(printf '%s' "$input" | SKILLTOTAL_HOOK_VERSION_LINE=1 skilltotal hook claude-code --protocol "$PROTOCOL" 2>/dev/null); then
+if answer=$(printf '%s' "$input" | (SKILLTOTAL_HOOK_VERSION_LINE=1; export SKILLTOTAL_HOOK_VERSION_LINE; st hook claude-code --protocol "$PROTOCOL") 2>/dev/null); then
   answer_with_version
   exit 0
 fi
@@ -309,7 +343,7 @@ if strict; then
   exit 0
 fi
 # An older CLI fails on --protocol and still answers without it; a broken one fails either way.
-if old=$(printf '%s' "$input" | skilltotal hook claude-code 2>/dev/null); then
+if old=$(printf '%s' "$input" | st hook claude-code 2>/dev/null); then
   older "$old"
 else
   cannot_check "the skilltotal CLI failed to run" "$FIX"

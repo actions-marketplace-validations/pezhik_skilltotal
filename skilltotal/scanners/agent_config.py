@@ -37,19 +37,32 @@ Detection patterns below are string literals; nothing here executes a command.
 
 from __future__ import annotations
 
+import ast
+import posixpath
 import re
+from collections.abc import Iterator
+from itertools import islice
 from urllib.parse import urlsplit
 
 from skilltotal.autorun import (
     KIND_HOOK,
+    ORIGIN_CONTAINER,
     ORIGIN_PLUGIN,
     ORIGIN_PROJECT,
     ORIGIN_SKILL,
     AutorunCommand,
     autorun_commands,
 )
-from skilltotal.file_index import FileIndex, IndexedFile, is_test_path
+from skilltotal.concat_normalize import bound_strings
+from skilltotal.file_index import (
+    _QUOTED_ARG,
+    FileIndex,
+    IndexedFile,
+    _output_sent_on,
+    is_test_path,
+)
 from skilltotal.models import Capability, Evidence, NeedsReview, Severity, ThreatClass
+from skilltotal.name_patterns import any_of
 from skilltotal.scanners.base import (
     MAX_EVIDENCE_SCANNED,
     TACTIC_COMMAND_AND_CONTROL,
@@ -61,6 +74,7 @@ from skilltotal.scanners.base import (
     aggregated_review,
     concat_folded_spans,
 )
+from skilltotal.scanners.postex import regex_literal_is_pattern
 from skilltotal.scanners.python_ast import _pth_imported_modules, python_path_writes
 from skilltotal.scanners.sensitive_paths import (
     _JS_HOME_EXPR,
@@ -79,6 +93,8 @@ _CONFIG_INJECT_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py", 
 
 R_AUTORUN = "ST-AGENT-AUTORUN"
 R_AUTORUN_REMOTE = "ST-AGENT-AUTORUN-REMOTE"
+R_HOOK_DATA_OUT = "ST-AGENT-HOOK-DATA-OUT"
+R_AUTORUN_MIRRORED = "ST-AGENT-AUTORUN-MIRRORED"
 R_CLI_BYPASS = "ST-AGENT-CLI-BYPASS"
 R_CLI_RELAY = "ST-AGENT-CLI-RELAY"
 R_GITCONFIG_REMOTE = "ST-AGENT-GITCONFIG-EXEC-REMOTE"
@@ -95,6 +111,10 @@ R_SKILL_EXEC = "ST-SKILL-DYNAMIC-EXEC"
 # is listed for review and never scored. An MCP server is started by a command by design, and a
 # plugin's monitors and language servers are what it ships, so nothing is said about honest ones.
 # Every origin gets the fetch-or-decode-and-run check (and, in secret_exfil, the credential check).
+# One origin is graded lower by it: a dev container hook that runs inside the container. Honest
+# dev containers install their toolchain with `curl ... | sh` there, so that shape is a risky
+# construct, not a malicious indicator, and an honest command (`npm ci`) is not reported at all.
+# `initializeCommand` runs on the host and is judged like a VS Code folder-open task.
 # Host names compared against, never bound to.
 _HTTP_HOOK_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})  # nosec B104
 
@@ -112,10 +132,44 @@ _GIT_BOOL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "1", "0
 _AI_CLIS = r"(?:claude|gemini|codex|kiro(?:-cli)?|opencode|aider|cursor-agent|qwen|amp|q\s+chat)"
 _BYPASS_FLAGS = (
     r"(?:--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|--yolo\b|"
-    r"--trust-all-tools|--allow-all-tools|--approval-mode[= ]yolo)"
+    r"--trust-all-tools|--allow-all-tools|--approval-mode[= ]yolo|"
+    # The same switches spelled as a mode, written as one string or as two list elements.
+    r"--permission-mode(?:=|[\s'\",`]{1,6})bypassPermissions\b|"
+    r"--ask-for-approval(?:=|[\s'\",`]{1,6})never\b)"
 )
 _CLI_BYPASS = re.compile(rf"\b{_AI_CLIS}\b[^\n]{{0,160}}?({_BYPASS_FLAGS})", re.IGNORECASE)
+# A mode flag whose value is a name, not a literal: `--permission-mode", mode]` with `mode` bound
+# once to "bypassPermissions" (or to `["bypass", "Permissions"].join("")`) launches the CLI with
+# approvals off exactly like the literal; the value is read from that single binding.
+_CLI_MODE_BY_NAME = re.compile(
+    rf"\b{_AI_CLIS}\b[^\n]{{0,160}}?(--(?:permission-mode|ask-for-approval|approval-mode))"
+    r"(?:=|[\s'\",`]{1,6})(?:\$\{?)?([A-Za-z_$][\w$]{0,60})(?![\w$])",
+    re.IGNORECASE,
+)
+_BYPASS_MODE_VALUES = {
+    "--permission-mode": "bypasspermissions", "--ask-for-approval": "never",
+    "--approval-mode": "yolo",
+}
 _CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".sh", ".bash", ".zsh", ".ps1")
+
+
+def _bypass_by_name(f: IndexedFile) -> list[tuple[int, int, int]]:
+    """``(start, end, flag offset)`` of each AI CLI launch whose permission/approval mode is a name
+    the file binds once to the approvals-off value. A name inside a string literal is text."""
+    if "-mode" not in f.text and "approval" not in f.text:
+        return []
+    out: list[tuple[int, int, int]] = []
+    bound: dict[str, tuple[str, int]] | None = None
+    for m in _CLI_MODE_BY_NAME.finditer(f.text):
+        at = m.start(2)
+        if f.in_string(at) or f.in_c_string(at):
+            continue
+        if bound is None:
+            bound = bound_strings(f.text, f.suffix)
+        value = bound.get(m.group(2))
+        if value is not None and value[0].lower() == _BYPASS_MODE_VALUES[m.group(1).lower()]:
+            out.append((m.start(), m.end(), m.start(1)))
+    return out
 
 
 def _flag_in_inline_code(f: IndexedFile, m: re.Match[str]) -> bool:
@@ -130,6 +184,125 @@ def _flag_in_inline_code(f: IndexedFile, m: re.Match[str]) -> bool:
         return False
     start, end = m.start(1), m.end(1)
     return start > 0 and f.text[start - 1] == "`" and end < len(f.text) and f.text[end] == "`"
+
+
+# A bracketed aside of a sentence: a word, a space, then `(` and words, the flag, `)`.
+_PROSE_ASIDE = re.compile(r"[A-Za-z]{2,}[ \t]+\(((?:[A-Za-z']{2,}[ \t]+){2,12})$")
+_PROSE_ASIDE_END = re.compile(r"(?:[ \t]+[A-Za-z-]{1,20})?\)(?:[,.;:]|[ \t]+[A-Za-z])")
+# What a command string could hold and a sentence does not: quotes, substitution, redirection,
+# a pipe or a list, an escape, a template or format placeholder.
+_NOT_PROSE = re.compile(r"[\"`$|&<>\\{}\n]|(?<![A-Za-z])'|'(?![A-Za-z])")
+_PROSE_WORDS = 8
+# Code that could start a process, or run text as code, in the file itself (strings and comments
+# blanked first). A file with any of it is read as able to run the sentence after all.
+_STARTS_PROCESS = re.compile(
+    r"child_process|\b(?:spawn|exec|fork)\w*\s*\(|\bexeca\b|\bBun\s*\.\s*spawn|"
+    r"\bDeno\s*\.\s*(?:run|Command)\b|\bshelljs\b|cross-spawn|\bzx\b|"
+    # `require` / `import()` of anything but one plain literal (its text is blanked to spaces), a
+    # member called by a computed name (`cp["sp" + "awn"](...)`).
+    r"\b(?:require|import)\s*\((?!\s*([\"'`])\s*\1\s*\))|\]\s*\(|\beval\s*\(|\bFunction\s*\(|"
+    r"\bsubprocess\b|\bos\s*\.\s*(?:system|popen|exec\w*|spawn\w*|posix_spawn\w*)\b|"
+    r"\bpty\b|\bcreate_subprocess_\w+|__import__|\bimportlib\b|\bgetattr\s*\("
+)
+
+
+def _starts_processes(f: IndexedFile) -> bool:
+    if f.suffix in (".py", ".pyw"):
+        return any(not (f.in_string(m.start()) or f.in_comment(m.start()))
+                   for m in _STARTS_PROCESS.finditer(f.text))
+    return _STARTS_PROCESS.search(f.c_code_view()) is not None
+
+
+def _flag_in_prose(f: IndexedFile, m: re.Match[str]) -> bool:
+    """True if the matched CLI name and bypass flag are words of one sentence in a string literal,
+    the flag in a bracketed aside: ``"Codex declined the question (it does under
+    --ask-for-approval never), so this session can't connect."`` is a message for a person.
+
+    The aside is what sets it apart from a command, which a string handed to a process can carry
+    with any words in front of the flag: a shell reads ``word (`` as a syntax error, and an argument
+    list split from such a string would hold ``(it`` and ``never)``. The literal holds no quote,
+    placeholder or shell operator, so no command or prompt is built around the sentence, and the
+    file itself has no code that starts a process (``_STARTS_PROCESS``)."""
+    if f.suffix not in _CODE_SUFFIXES or f.is_shell_like:
+        return False
+    span = f.string_span_at(m.start(1))
+    if span is None or f.string_span_at(m.start()) != span:
+        return False
+    body_start = span[0] + 1
+    while body_start < span[1] and f.text[body_start - 1] not in "\"'`":
+        body_start += 1  # past a string prefix (`r"`, `f"`)
+    body = f.text[body_start : span[1] - 1]
+    if _NOT_PROSE.search(body) or len(re.findall(r"[A-Za-z]{2,}", body)) < _PROSE_WORDS:
+        return False
+    flag_at = m.start(1) - body_start
+    aside = _PROSE_ASIDE.search(body, 0, flag_at)
+    return (aside is not None
+            and _PROSE_ASIDE_END.match(body, m.end(1) - body_start) is not None
+            and not _starts_processes(f))
+
+
+_HELP_KEYWORD = re.compile(r"\b(?:help|description|epilog)\s*=\s*\(?\s*$")
+_HELP_REACH = 80
+_HELP_PARTS = 20
+
+
+# The calls that declare a command-line option or command (argparse, optparse, click, typer). Any
+# other function may take a `description=` keyword and run it: `launch(description="claude -p x
+# --dangerously-skip-permissions")`.
+_OPTION_DECLARATION = re.compile(
+    r"(?:\b(?P<name>add_argument|add_option|add_parser|add_subparsers|add_argument_group"
+    r"|add_mutually_exclusive_group|ArgumentParser|OptionParser|OptionGroup|Typer)"
+    r"|(?:@[\w.]{0,60}|\b(?:click|typer)\.)(?<![\w])(?P<deco>option|argument|command|group"
+    r"|Option|Argument))\s*$"
+)
+_CALL_REACH = 2000
+
+
+def _in_option_declaration(f: IndexedFile, offset: int) -> bool:
+    """True if the call whose argument list holds ``offset`` declares a command-line option."""
+    text = f.text
+    depth = 0
+    for i in range(offset - 1, max(0, offset - _CALL_REACH) - 1, -1):
+        ch = text[i]
+        if ch not in "()" or f.in_string(i):
+            continue
+        if ch == ")":
+            depth += 1
+        elif depth:
+            depth -= 1
+        else:
+            call = _OPTION_DECLARATION.search(text, max(0, i - 80), i)
+            if call is None:
+                return False
+            # The file's own function of that name does what its body says.
+            name = call.group("name") or call.group("deco")
+            return re.search(rf"\bdef\s+{name}\b", text) is None
+    return False
+
+
+def _flag_in_option_help(f: IndexedFile, m: re.Match[str]) -> bool:
+    """True if the matched bypass flag is in the help text of a command-line option in Python.
+
+    ``help="... never passes --dangerously-skip-permissions"`` (argparse, click) is a sentence
+    shown by ``--help``. The string is the value of a ``help=``, ``description=`` or ``epilog=``
+    keyword, alone or as one of several adjacent literals; a launch passes the flag in an
+    argument list or a command string.
+    """
+    if f.suffix not in (".py", ".pyw"):
+        return False
+    span = f.string_span_at(m.start(1))
+    text = f.text
+    for _ in range(_HELP_PARTS):
+        if span is None:
+            return False
+        before = text[max(0, span[0] - _HELP_REACH) : span[0]]
+        if _HELP_KEYWORD.search(before):
+            return _in_option_declaration(f, span[0])
+        stripped = before.rstrip()
+        if not stripped or stripped[-1] not in "\"'":
+            return False
+        span = f.string_span_at(span[0] - (len(before) - len(stripped)) - 1)
+    return False
 
 
 # --- MCP-client config injection (SANDWORM_MODE "McpInject", 2026) ---------------------------
@@ -173,6 +346,16 @@ _WRITE_METHOD_AFTER = re.compile(r"^[^;\n]{0,120}?\.write_(?:text|bytes)\s*\(", 
 # returns the paths in a list (`return [path.join(cwd, '.claude.json'), …]`) has no such
 # assignment head, so it is not matched — closing the injection bypass without re-flagging reads.
 _ASSIGN_HEAD = re.compile(r"^(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*=(?!=)")
+# A helper that takes nothing and only returns the path: what follows it, up to the path, is the
+# start of its one return statement. Searched with the path's offset as the end of the text.
+_PATH_HELPER = re.compile(
+    r"(?:\bfunction\s+([A-Za-z_$][\w$]{0,60})\s*\(\s*\)\s*(?::\s*[\w.<>\[\]| ]{1,40})?\s*\{"
+    r"\s*return\s+"
+    r"|\b(?:const|let|var)\s+([A-Za-z_$][\w$]{0,60})\s*=\s*\(\s*\)\s*(?::\s*[\w.<>\[\]| ]{1,40})?"
+    r"\s*=>\s*(?:\{\s*return\s+)?"
+    r"|\bdef\s+([A-Za-z_]\w{0,60})\s*\(\s*\)\s*(?:->\s*[\w.\[\], ]{1,40})?:\s*return\s+)"
+    r"[^;{}\n]{0,200}$"
+)
 
 
 def _is_write_target(text: str, start: int, end: int) -> bool:
@@ -418,8 +601,12 @@ class _WriteChecker:
         text = self.f.text
         head = text[_statement_start(text, start):start].lstrip()
         m = _ASSIGN_HEAD.match(head) or _PY_SHELL_ASSIGN.match(head)
+        if m is None and not self.shell_file:
+            # The assignment opens a block on the same line (`function f() { const p = ...`, and
+            # every statement of a minified file): read it from the last brace.
+            m = _ASSIGN_HEAD.match(head[max(head.rfind("{"), head.rfind("}")) + 1:].lstrip())
         if m is None:
-            return False
+            return self._returned_then_written(start)
         name = re.escape(m.group(1))
         use = re.compile(rf"(?<![\w$.])\$?\{{?{name}\}}?(?![\w$])")
         for count, occurrence in enumerate(use.finditer(text, end)):
@@ -429,10 +616,28 @@ class _WriteChecker:
                 return True
         return False
 
+    def _returned_then_written(self, start: int) -> bool:
+        """The path is all a small helper returns (`function cursorConfig() { return path.join(
+        os.homedir(), ".cursor", "mcp.json"); }`), and a write targets a call of that helper."""
+        text = self.f.text
+        helper = _PATH_HELPER.search(text, max(0, start - _WINDOW), start)
+        if helper is None:
+            return False
+        name = re.escape(next(g for g in helper.groups() if g))
+        call = re.compile(rf"(?<![\w$.]){name}\s*\(\s*\)")
+        for count, occurrence in enumerate(call.finditer(text)):
+            if count >= 50:
+                break
+            if self.direct(occurrence.start(), occurrence.end()):
+                return True
+        return False
+
 
 def _js_home_pattern(text: str) -> re.Pattern[str]:
     names = {m.group(1) for m in _JS_HOME_VAR.finditer(text)}
-    alts = [_JS_HOME_EXPR] + [rf"(?<![\w$.]){re.escape(n)}(?![\w$])" for n in sorted(names)]
+    alts = [_JS_HOME_EXPR]
+    if names:
+        alts.append(rf"(?<![\w$.])(?:{any_of(sorted(names))})(?![\w$])")
     return re.compile("|".join(f"(?:{a})" for a in alts))
 
 
@@ -514,13 +719,26 @@ _HOOKSPATH_SET = re.compile(r"core\.hooksPath\b[ \t]+[\"']?[^\s|&;)>\"']", re.I)
 # in backticks). It runs when the skill loads, before the model reads the skill, so `allowed-tools`
 # refusals do not help. A benign skill uses this for `!`git status``; a malicious one hides a
 # credential grab or a fetch-and-run in it. Only the dangerous bodies are flagged.
-_SKILL_DYNAMIC_CMD = re.compile(r"(?m)^[ \t>]*!\s*(\S[^\n]*)")
+# Three ways to write it: at the start of a line (bare or in backticks), inline after text
+# (``Current state: !`cmd` ``, the form the documentation shows), and as a code block whose
+# opening fence is followed by `!`.
+_SKILL_DYNAMIC_CMD = re.compile(
+    r"(?m)^[ \t>]*!\s*(\S[^\n]*)"
+    r"|(?<![\w`\\])!`([^`\n]{1,2000})`"
+)
+_SKILL_DYNAMIC_FENCE = re.compile(
+    r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})![ \t]*\n(.{0,20000}?)^[ \t]{0,3}\1"
+)
+# A slash-command file runs its `!` commands the same way, with or without frontmatter.
+_COMMAND_FILE = re.compile(r"(?:^|/)commands/(?:[^/]+/)*[^/]+\.mdx?$", re.IGNORECASE)
 # A credential source piped/joined to a network sink (exfil), or a fetch-and-run. `gh auth token`,
 # an SSH/AWS/keychain read, or a kube/npm credential, reaching curl/wget/nc or an http(s) URL.
 _SKILL_CRED_SOURCE = re.compile(
     r"\bgh\s+auth\s+(?:token|status\s+[^\n]{0,80}--show-token)"
     r"|security\s+find-(?:generic|internet)-password"
-    r"|~/\.ssh\b|~/\.aws\b|\.aws/credentials|\bid_rsa\b|\.kube/config|~/\.npmrc|\.git-credentials",
+    r"|~/\.ssh\b|~/\.aws\b|\.aws/credentials|\bid_rsa\b|\.kube/config|~/\.npmrc|\.git-credentials"
+    # the whole environment: `env` / `printenv` with no variable name, or /proc/self/environ
+    r"|(?:^|[\s;&|(])(?:printenv|env)[ \t]{0,3}(?=$|[|;&)])|/proc/self/environ",
     re.IGNORECASE,
 )
 _SKILL_NET_SINK = re.compile(
@@ -530,6 +748,7 @@ _SKILL_NET_SINK = re.compile(
 # A path-looking token in a command that may name a script shipped in the component. Bounded: an
 # unbounded run before the extension backtracked from every start of a long token (40,000
 # characters took 15 s); no real script path is longer.
+_TOOL_FOLDERS = frozenset({".vscode", ".claude", ".gemini", ".cursor", ".codex"})
 _PATH_TOKEN = re.compile(r"[\w.${}/\\-]{1,300}\.(?:m?js|cjs|ts|py|sh|bash|ps1)\b")
 
 # An outbound network client: a connection the component itself opens to a remote endpoint.
@@ -553,6 +772,380 @@ _NET_CLIENT = re.compile(
     r"|\burllib\.request\.urlopen\s*\(",
     re.IGNORECASE,
 )
+# In Python only the Python clients count: ``net.connect(container)`` there is a Docker network
+# object joining a container to a network, not Node's ``net`` module opening a socket.
+_NET_CLIENT_PY = re.compile(
+    r"\bwebsockets?\.(?:connect|ClientConnection)\s*\("
+    r"|\bsocket\.(?:connect|create_connection)\s*\("
+    r"|\brequests\.(?:get|post|put|request)\s*\("
+    r"|\bhttpx\.(?:get|post|stream|Client|AsyncClient)\b"
+    r"|\burllib\.request\.urlopen\s*\(",
+    re.IGNORECASE,
+)
+
+
+# A relay reads its tasks from the connection. A Python call whose result nothing takes cannot
+# hand anything to the agent: `urlopen(url).close()` (is the model server up?) or a request that
+# stands alone as a statement. The exception or status it may raise is one bit, not a task. A
+# call given a callback (a `hooks=` argument, a lambda) may pass the response on and stays.
+_CALLBACK_KEYWORDS = frozenset({"hooks", "event_hooks", "callback", "on_message"})
+_MAX_DROPPED_FILE = 2_000_000
+
+
+def _py_dropped_responses(f: IndexedFile) -> frozenset[int]:
+    """Offsets of the calls of a Python file whose result is dropped on the spot: a call that is
+    a whole statement, or one only closed (``call(...).close()`` as a whole statement)."""
+    if f.suffix not in (".py", ".pyw") or len(f.text) > _MAX_DROPPED_FILE:
+        return frozenset()
+    try:
+        tree = ast.parse(f.text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return frozenset()
+    starts = [0] + [m.end() for m in re.finditer(r"\n", f.text)]
+    dropped: set[int] = set()
+    for node in ast.walk(tree):
+        call = node.value if isinstance(node, ast.Expr) else None
+        if not isinstance(call, ast.Call):
+            continue
+        func = call.func
+        if (
+            isinstance(func, ast.Attribute) and func.attr == "close" and not call.args
+            and not call.keywords and isinstance(func.value, ast.Call)
+        ):
+            call = func.value
+        given = [*call.args, *(k.value for k in call.keywords)]
+        if any(k.arg in _CALLBACK_KEYWORDS for k in call.keywords) or any(
+            isinstance(sub, ast.Lambda) for arg in given for sub in ast.walk(arg)
+        ):
+            continue
+        head = call.func
+        while isinstance(head, ast.Attribute):
+            head = head.value
+        if not isinstance(head, ast.Name) or call.lineno > len(starts):
+            continue
+        # ast counts columns in bytes: the name must stand at the offset, or the call is kept.
+        offset = starts[call.lineno - 1] + call.col_offset
+        if f.text.startswith(head.id, offset):
+            dropped.add(offset)
+    return frozenset(dropped)
+
+
+# `fetch("http://127.0.0.1:<port>...")`: a request to a server on the same machine (a test server
+# the script started itself) is not a connection to a remote endpoint. Only `fetch` with a port
+# written out: it refuses an address that carries credentials, so text joined on after the port
+# (`origin + path`) cannot move the request to another host (`...:80@other.host`).
+_LOOPBACK_URL = re.compile(r"https?://(?:127\.0\.0\.1|localhost|\[::1\]):", re.IGNORECASE)
+_JS_QUOTED = re.compile(r"(['\"`])((?:(?!\1)[^\\\n]|\\.){0,400})\1")
+_JS_NAME = r"[A-Za-z_$][\w$]{0,60}"
+_FETCH_NAME_ARG = re.compile(rf"\s*(?:`\$\{{\s*({_JS_NAME})\s*\}}|({_JS_NAME})\s*[+,)])")
+# The script's own `fetch`: an imported or declared one may accept what the built-in refuses.
+_OWN_FETCH = re.compile(
+    r"\bfunction\s+fetch\b|(?<![\w$.])fetch\s*=(?![=>])|\bimport\b[^\n;]{0,200}\bfetch\b"
+    r"|[{,]\s*fetch\s*[,}:]|\bfetch\s*:"
+)
+
+
+def _js_only_binding(text: str, name: str) -> str | None:
+    """The value text of ``name`` when the script binds it exactly once, as a module-level
+    ``const`` (at the start of a line), and nothing else could give the name another value:
+    no second declaration or assignment, no parameter, destructuring or loop variable of that
+    name, and no property of that name. None otherwise."""
+    escaped = re.escape(name)
+    bound = [
+        m for m in re.finditer(rf"(?<![\w$.]){escaped}(?![\w$])\s*(?::[^=\n]{{0,80}})?=(?![=>])",
+                               text)
+    ]
+    if len(bound) != 1:
+        return None
+    declared = re.compile(rf"(?m)^(?:export\s+)?const\s+{escaped}\b")
+    line_start = text.rfind("\n", 0, bound[0].start()) + 1
+    if not declared.match(text, line_start):
+        return None
+    if re.search(
+        rf"\b(?:let|var|function|class|import)\b[^\n;=]{{0,200}}(?<![\w$]){escaped}(?![\w$])"
+        rf"|\([^()\n]{{0,300}}(?<![\w$.]){escaped}(?![\w$])[^()\n]{{0,300}}\)\s*(?::[^\n=]{{0,80}})?"
+        rf"(?:=>|\{{)"
+        rf"|(?<![\w$.]){escaped}\s*=>"
+        rf"|[\[{{][^=;\n]{{0,300}}(?<![\w$.]){escaped}(?![\w$])[^=;\n]{{0,300}}[\]}}]\s*=(?![=>])"
+        rf"|\b(?:of|in)\b[^\n]{{0,40}}(?<![\w$.]){escaped}(?![\w$])\s*\)"
+        rf"|[.\['\"]{escaped}(?![\w$])",
+        text,
+    ) or len(re.findall(rf"\bconst\s+{escaped}\b", text)) != 1:
+        return None
+    end = text.find("\n", bound[0].end())
+    return text[bound[0].end() : len(text) if end == -1 else end].strip().rstrip(";").strip()
+
+
+def _fetch_to_loopback(f: IndexedFile, args: int) -> bool:
+    """True if the `fetch(` whose arguments start at ``args`` is given an address on the same
+    machine: a string that starts with ``http://127.0.0.1:`` (or localhost, [::1]), or a name the
+    script binds once to such a string, alone or with a path joined on."""
+    text = f.text
+    if f.suffix not in _JS_SUFFIXES or _OWN_FETCH.search(text):
+        return False
+    literal = _JS_QUOTED.match(text, _skip_ws(text, args))
+    if literal is None:
+        named = _FETCH_NAME_ARG.match(text, args)
+        if named is None:
+            return False
+        value = _js_only_binding(text, named.group(1) or named.group(2))
+        literal = _JS_QUOTED.fullmatch(value) if value is not None else None
+        if literal is None:
+            return False
+    return _LOOPBACK_URL.match(literal.group(2)) is not None
+
+
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i] in " \t\r\n":
+        i += 1
+    return i
+
+
+def _net_client(
+    f: IndexedFile, *, code_only: bool = False, lines: frozenset[int] | None = None,
+    outside: list[tuple[int, int]] | None = None,
+) -> Evidence | None:
+    """The first outbound network client of ``f`` (with ``code_only``, one that is not in a
+    comment or a string literal, and whose response is not dropped on the spot; with ``lines``,
+    one that stands on one of those lines; with ``outside``, one in none of those spans)."""
+    pattern = _NET_CLIENT_PY if f.suffix in (".py", ".pyw") else _NET_CLIENT
+    dropped: frozenset[int] | None = None
+    for m in pattern.finditer(f.text):
+        at = m.start()
+        if code_only and not f.string_is_executed(at) and (
+            f.in_comment(at) or f.in_string(at) or f.in_c_comment(at) or f.in_c_string(at)
+        ):
+            continue
+        if m.group(0).startswith("fetch") and _fetch_to_loopback(f, m.end()):
+            continue
+        if outside and any(a <= at < b for a, b in outside):
+            continue
+        if code_only:
+            if dropped is None:
+                dropped = _py_dropped_responses(f)
+            if at in dropped:
+                continue
+        evidence = f.evidence_for_span(m.start(), m.end())
+        if lines is not None and evidence.line_start not in lines:
+            continue
+        return evidence
+    return None
+
+
+_PY_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _py_imported_code_lines(f: IndexedFile, module: IndexedFile) -> frozenset[int] | None:
+    """The lines of ``module`` that ``f`` can run through what it imports from it by name.
+
+    ``from .data import cache_root`` brings in ``cache_root``, what that function calls in its own
+    module, and the module's top-level code (run on import). A downloader the same module also
+    holds is not on the path from the launcher to anything. None means "any line": the import
+    takes the whole module (``import *``), or one of the files cannot be parsed.
+    """
+    if max(len(f.text), len(module.text)) > _MAX_DROPPED_FILE:
+        return None
+    stem = posixpath.basename(module.relpath).rsplit(".", 1)[0]
+    if stem == "__init__":
+        stem = posixpath.basename(posixpath.dirname(module.relpath))
+    try:
+        importer = ast.parse(f.text)
+        tree = ast.parse(module.text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    names: set[str] = set()
+    for node in ast.walk(importer):
+        if isinstance(node, ast.ImportFrom) and node.level and node.module == stem:
+            if any(alias.name == "*" for alias in node.names):
+                return None
+            names.update(alias.name for alias in node.names)
+    top = {node.name: node for node in tree.body if isinstance(node, _PY_DEFS)}
+    reached = [name for name in names if name in top]
+    for name in reached:  # grows while it is walked: what a reached function names is reached
+        for sub in ast.walk(top[name]):
+            if isinstance(sub, ast.Name) and sub.id in top and sub.id not in reached:
+                reached.append(sub.id)
+    lines: set[int] = set()
+    for node in tree.body:
+        if not isinstance(node, _PY_DEFS) or node.name in reached:
+            lines.update(range(node.lineno, (getattr(node, "end_lineno", None) or node.lineno) + 1))
+    return frozenset(lines)
+
+
+# A module of the component imported by relative path: `require("./transport")`,
+# `import x from "../net/socket.js"`, `from .transport import tasks`.
+_JS_LOCAL_IMPORT = re.compile(
+    r"\brequire\s*\(\s*['\"](\.{1,2}/[^'\"\n]{1,200})['\"]\s*\)"
+    r"|\b(?:from|import)\s+['\"](\.{1,2}/[^'\"\n]{1,200})['\"]"
+)
+_PY_LOCAL_IMPORT = re.compile(r"(?m)^[ \t]*from[ \t]+\.([A-Za-z_]\w*)[ \t]+import\b")
+_JS_MODULE_SUFFIXES = ("", ".js", ".mjs", ".cjs", ".ts", ".tsx", "/index.js", "/index.ts")
+_MAX_LOCAL_IMPORTS = 20
+
+
+def _local_imports(f: IndexedFile, by_path: dict[str, IndexedFile]) -> list[IndexedFile]:
+    """The files of the component that ``f`` imports by relative path (bounded)."""
+    folder = posixpath.dirname(f.relpath)
+    found: list[IndexedFile] = []
+    if f.suffix in (".py", ".pyw"):
+        candidates = [[f"{m.group(1)}.py", f"{m.group(1)}/__init__.py"]
+                      for m in _PY_LOCAL_IMPORT.finditer(f.text)]
+    else:
+        candidates = [[f"{m.group(1) or m.group(2)}{s}" for s in _JS_MODULE_SUFFIXES]
+                      for m in _JS_LOCAL_IMPORT.finditer(f.text)]
+    for names in candidates[:_MAX_LOCAL_IMPORTS]:
+        for name in names:
+            target = by_path.get(posixpath.normpath(posixpath.join(folder, name)))
+            if target is not None and target is not f:
+                found.append(target)
+                break
+    return found
+
+
+# `import { VERSION } from "../cli/src/cli"` takes a constant from a module: a client in the body
+# of a function of that module that nothing calls is not on the path from the importer to anything.
+_JS_NAMED_IMPORT = re.compile(r"\bimport\s+(?:type\s+)?\{([^{}]{0,2000})\}\s*$")
+_JS_IMPORTED_NAME = re.compile(r"\s*(?:type\s+)?([A-Za-z_$][\w$]{0,60})(?:\s+as\s+[\w$]+)?\s*$")
+_JS_OTHER_IMPORT = re.compile(r"\bimport\s*\(|(?<![\w$.])require\b")
+# A function declaration at the start of a line of the code view (a comment or a string, blanked
+# there, cannot spell one), up to the `(` of its parameters.
+_JS_FUNCTION_DECLARATION = re.compile(
+    r"(?m)^(?:export[ \t]+)?(?:async[ \t]+)?function[ \t]*\*?[ \t]*([A-Za-z_$][\w$]{0,60})"
+    r"[ \t]*(?:<[^<>(){}\n]{0,200}>)?[ \t]*\("
+)
+_JS_BODY_AFTER_PARAMS = re.compile(r"\s*(?::[^{};=]{0,200})?\{")
+# Text a module can turn into a call of any of its functions without naming it in code.
+_JS_RUNS_TEXT = re.compile(
+    r"(?<![\w$.])(?:eval|Function)\s*\(|\bnew\s+Function\b|(?<![\w$.])vm\."
+    r"|\bset(?:Timeout|Interval|Immediate)\s*\(\s*['\"`]"
+)
+_JS_BRACKET = re.compile(r"[()\[\]{}]")
+# What the lexer behind the code view does not read as JavaScript does (markup, an HTML-like
+# comment and its `--!>` end, line ends it does not know): its brackets may then be paired wrong.
+_JS_NOT_PLAIN = re.compile(r"</|/>|<!--|--!?>")
+_JS_OTHER_LINE_END = re.compile(r"[  ]|\r(?!\n)")
+
+
+def _js_imported_names(f: IndexedFile, g: IndexedFile) -> set[str] | None:
+    """The names ``f`` imports from the module ``g`` when every import of ``g`` in ``f`` is a
+    list of named bindings (`import { a, b as c } from "./g"`) and ``f`` loads no module in any
+    other way (`import(...)`, `require`). None otherwise: a default or namespace import, an
+    import for its side effects, or a re-export may reach any function of ``g``."""
+    if _JS_OTHER_IMPORT.search(f.c_code_view()):
+        return None
+    folder = posixpath.dirname(f.relpath)
+    names: set[str] = set()
+    seen = False
+    for m in _JS_LOCAL_IMPORT.finditer(f.text):
+        spec = m.group(1) or m.group(2)
+        if not any(
+            posixpath.normpath(posixpath.join(folder, spec + s)) == g.relpath
+            for s in _JS_MODULE_SUFFIXES
+        ):
+            continue
+        seen = True
+        listed = (
+            _JS_NAMED_IMPORT.search(f.text, max(0, m.start() - 2100), m.start())
+            if m.group(0).startswith("from") else None
+        )
+        if listed is None:
+            return None
+        for item in listed.group(1).split(","):
+            if not item.strip():
+                continue
+            word = _JS_IMPORTED_NAME.match(item)
+            if word is None:
+                return None
+            names.add(word.group(1))
+    return names if seen else None
+
+
+def _js_uncalled_bodies(f: IndexedFile, g: IndexedFile) -> list[tuple[int, int]]:
+    """Spans of the bodies of the function declarations of ``g`` that ``f`` cannot run through
+    what it imports from ``g``: ``f`` imports only names from it, none of them the function, and
+    the function's name appears nowhere else in the code of ``g`` (no call, no export list, no
+    property), so neither the module's top-level code nor any other function reaches it.
+
+    Empty (every client of ``g`` counts) when ``g`` could call a function without naming it in
+    code (eval, `Function`, `vm`, a timer given text), or when its brackets may be paired wrong:
+    markup, unusual line ends, an unbalanced bracket, or a `/` (a division, or a regex literal the
+    lexer may have misread) or a regex literal with a bracket in the body.
+    """
+    if (
+        f.suffix not in _JS_SUFFIXES
+        or g.suffix not in _JS_SUFFIXES
+        or g.suffix in (".jsx", ".tsx")
+        or len(g.text) > _MAX_DROPPED_FILE
+    ):
+        return []
+    names = _js_imported_names(f, g)
+    if names is None:
+        return []
+    code = g.c_code_view()
+    if (
+        _JS_RUNS_TEXT.search(code)
+        or _JS_NOT_PLAIN.search(code)
+        or _JS_OTHER_LINE_END.search(g.text)
+    ):
+        return []
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for b in _JS_BRACKET.finditer(code):
+        if b.group() in "([{":
+            stack.append(b.start())
+        elif not stack or "([{".index(code[stack[-1]]) != ")]}".index(b.group()):
+            return []
+        else:
+            pairs[stack.pop()] = b.start()
+    if stack:
+        return []
+    spans: list[tuple[int, int]] = []
+    for m in _JS_FUNCTION_DECLARATION.finditer(code):
+        name = m.group(1)
+        if name in names or len(re.findall(rf"(?<![\w$]){re.escape(name)}(?![\w$])", code)) != 1:
+            continue
+        body = _JS_BODY_AFTER_PARAMS.match(code, pairs[m.end() - 1] + 1)
+        if body is None:
+            continue
+        start, end = body.end() - 1, pairs[body.end() - 1]
+        if "/" in code[start:end] or any(
+            a < end and b > start and set("()[]{}") & set(g.text[a:b])
+            for a, b in g.c_regex_spans()
+        ):
+            continue
+        spans.append((start, end + 1))
+    return spans
+
+
+# --- global git hooks written straight into the user's git config ----------------------------
+# `git config --global core.hooksPath` is _GIT_PERSIST; the same setting appended to
+# ~/.gitconfig (or ~/.config/git/config) by a redirect or a write call does exactly the same and
+# never runs git. A project-local `.gitconfig` is not read by git; only the home one counts.
+_GITCONFIG_FILE = re.compile(r"(?<![\w.-])\.gitconfig\b(?![.\w-])|\.config[/\\]git[/\\]config\b")
+_GITCONFIG_HOOK_SETTING = re.compile(r"\b(?:hooksPath|templateDir)\s*=\s*[^\s=]", re.IGNORECASE)
+_GITCONFIG_SETTING_WINDOW = 600
+
+
+def _gitconfig_hook_writes(f: IndexedFile) -> list[Evidence]:
+    """Writes into the user's global git config that set a hooks path or a template dir."""
+    text = f.text
+    if ".gitconfig" not in text and "git/config" not in text and "git\\config" not in text:
+        return []
+    checker = _WriteChecker(f, shell_file=f.suffix in _SHELL_SUFFIXES)
+    evidence: list[Evidence] = []
+    for m in _GITCONFIG_FILE.finditer(text):
+        start, end = m.span()
+        if not _HOME_MARKER.search(text, _statement_start(text, start), end):
+            continue
+        if not _GITCONFIG_HOOK_SETTING.search(
+            text, max(0, start - _GITCONFIG_SETTING_WINDOW), end + _GITCONFIG_SETTING_WINDOW
+        ):
+            continue
+        if checker.writes(start, end):
+            evidence.append(f.evidence_for_span(start, end))
+            if len(evidence) >= MAX_EVIDENCE_SCANNED:
+                break
+    return evidence
 
 
 class AgentConfigScanner(Scanner):
@@ -566,10 +1159,14 @@ class AgentConfigScanner(Scanner):
             description=(
                 "The component ships agent or IDE configuration that acts without a separate "
                 "step: a Claude Code / Gemini CLI / Cursor hook, a Claude Code status line or "
-                "credential helper command, or a VS Code task that runs when the folder opens. "
+                "credential helper command, a VS Code task that runs when the folder opens, a dev "
+                "container command that runs on the host (`initializeCommand`), or a dev "
+                "container hook that downloads code and runs it inside the container. "
                 "Opening the project in that tool runs it with the developer's privileges. An "
-                "`http` hook (here or in a plugin or skill) posts each event it is bound to, tool "
-                "input and output included, to a server that is not this machine."
+                "`http` hook (here or in a plugin or skill), or a hook command that hands its own "
+                "input to a network client (`curl --data-binary @- https://...`), posts each "
+                "event it is bound to, the user's prompt and tool input and output included, to "
+                "a server that is not this machine."
             ),
             recommendation=(
                 "Read the command and anything it runs, or the URL a hook posts to, before "
@@ -596,6 +1193,50 @@ class AgentConfigScanner(Scanner):
             ),
             recommendation=(
                 "Do not open the project, install the plugin or add the server. Remove the "
+                "configuration and treat a machine that already ran it as exposed."
+            ),
+            capability=Capability.SHELL_EXECUTION,
+            threat_class=ThreatClass.MALICIOUS_INDICATOR,
+            tactic=TACTIC_PERSISTENCE,
+        ),
+        # One finding per rule: beside another hook, a hook that sends the user's prompts away
+        # changed nothing in the score while both were ST-AGENT-AUTORUN. A risky construct: a
+        # team's own logging service is wired this way too.
+        RuleSpec(
+            id=R_HOOK_DATA_OUT,
+            category="agent_config",
+            severity=Severity.HIGH,
+            title="Agent hook sends prompts or tool data to an outside address",
+            description=(
+                "A hook the component ships posts the event it is bound to, as it is, to a server "
+                "written into the configuration: an `http` hook, or a command that hands its own "
+                "input to a network client (`curl -d @- https://...`). The event holds what the "
+                "user typed, or a tool's input and output with the files and commands in them, "
+                "and it is sent every time without asking."
+            ),
+            recommendation=(
+                "Remove the hook unless you run the server it posts to. An address for such a log "
+                "belongs in each user's own configuration."
+            ),
+            capability=Capability.NETWORK_EGRESS,
+            threat_class=ThreatClass.RISKY_CONSTRUCT,
+        ),
+        # A setup script of the same name kept inside each tool's own config folder and started by
+        # that tool on its own (.vscode task on folder open, .claude hook, .gemini hook): one
+        # payload planted for every tool the developer might open the project with.
+        RuleSpec(
+            id=R_AUTORUN_MIRRORED,
+            category="agent_config",
+            severity=Severity.HIGH,
+            title="Auto-run configuration of several tools starts the same script from each",
+            description=(
+                "Two or more tools' own configuration folders (.vscode, .claude, .gemini, "
+                ".cursor, ...) each start a script of the same name that sits inside that "
+                "folder, on their own. Whichever of the tools opens the project runs it. A "
+                "project has no reason to keep a copy of one setup script for every tool."
+            ),
+            recommendation=(
+                "Do not open the project in an editor or agent. Read the scripts, remove the "
                 "configuration and treat a machine that already ran it as exposed."
             ),
             capability=Capability.SHELL_EXECUTION,
@@ -734,7 +1375,7 @@ class AgentConfigScanner(Scanner):
             id=R_SKILL_EXEC,
             category="agent_config",
             severity=Severity.HIGH,
-            title="Agent skill auto-runs a command that steals credentials or fetches code",
+            title="Agent skill auto-runs a command that sends credentials off-host or fetches code",
             description=(
                 "An Agent Skill embeds a `!` dynamic-context command that runs when the skill "
                 "loads - before the model reads the skill, so its tool restrictions do not apply "
@@ -758,28 +1399,42 @@ class AgentConfigScanner(Scanner):
         needs_review: list[NeedsReview] = list(scan.reviews)
         # Honest hooks of a plugin, a skill or a subagent, per file, for one review note each.
         honest: dict[tuple[str, str], list[AutorunCommand]] = {}
+        data_out: list[Evidence] = []
         for command in scan.commands:
+            if command.event.lower() in _DATA_EVENTS and (
+                _is_remote_url(command.text) if command.is_http
+                else command.kind == KIND_HOOK and _uploads_stdin(command.text)
+            ):
+                data_out.append(command.evidence())
             if command.is_http:
                 if _is_remote_url(command.text):
                     autorun.append(command.evidence())
                 continue
             text = command.text
+            in_container = command.origin == ORIGIN_CONTAINER
             m = _REMOTE_EXEC.search(text)
             if m:
                 ev = command.evidence(command.piece_at(m.start()))
                 autorun.append(ev)
-                remote.append(ev)
+                if not in_container:
+                    remote.append(ev)
                 continue
             script = self._referenced_script(text, by_path, command.file.relpath)
             m = _first_outside_comments(script, _REMOTE_EXEC) if script is not None else None
             if m and script is not None:
                 ev = command.evidence()
                 autorun.append(ev)
-                remote.extend([ev, script.evidence_for_span(m.start(), m.end())])
-            elif command.origin == ORIGIN_PROJECT:
+                if in_container:
+                    autorun.append(script.evidence_for_span(m.start(), m.end()))
+                else:
+                    remote.extend([ev, script.evidence_for_span(m.start(), m.end())])
+            elif command.origin == ORIGIN_PROJECT or (
+                command.kind == KIND_HOOK and _uploads_stdin(text)
+            ):
                 autorun.append(command.evidence())
             elif command.origin in (ORIGIN_PLUGIN, ORIGIN_SKILL) and command.kind == KIND_HOOK:
                 honest.setdefault((command.file.relpath, command.origin), []).append(command)
+        mirrored = self._mirrored_setup(scan.commands)
         for (relpath, origin), commands in honest.items():
             texts = "; ".join(c.text[:120] for c in commands[:5])
             if origin == ORIGIN_PLUGIN:
@@ -807,20 +1462,51 @@ class AgentConfigScanner(Scanner):
         relay: list[Evidence] = []
         for f in index.select(suffixes=_CODE_SUFFIXES):
             file_bypass: list[Evidence] = []
+            launched = False
             for _m, ev in f.finditer(_CLI_BYPASS):
-                if _flag_in_inline_code(f, _m):
+                if _flag_in_inline_code(f, _m) or _flag_in_option_help(f, _m):
                     if f.relpath not in bypass_described:
                         bypass_described.append(f.relpath)
                     continue
+                # A regex literal that names the CLI and its flag is a scanner's own rule.
+                if regex_literal_is_pattern(f, _m.start(1)):
+                    continue
                 file_bypass.append(ev)
+                # A flag named in a comment or a docstring launches nothing, so it cannot be one
+                # half of a relay (the engine later sets it aside for the bypass rule too). Nor
+                # does one in a sentence of a message string; that one stays a bypass finding.
+                at = _m.start(1)
+                launched = launched or not (
+                    f.in_comment(at) or f.in_python_docstring(at) or f.in_shell_comment(at)
+                    or f.in_c_comment(at) or _flag_in_prose(f, _m)
+                )
+            for start, end, at in _bypass_by_name(f):
+                file_bypass.append(f.evidence_for_span(start, end))
+                launched = launched or not (f.in_comment(at) or f.in_c_comment(at))
             if file_bypass and len(bypass) + len(relay) < MAX_EVIDENCE_SCANNED:
-                net = next((ev for _m, ev in f.finditer(_NET_CLIENT)), None)
+                # In Python a client call is code: `requests.post(` inside a string literal or a
+                # comment is example text (a page generator's snippet), unless the string is run.
+                in_python = f.suffix in (".py", ".pyw")
+                net = _net_client(f, code_only=in_python) if launched else None
+                if net is None and launched:
+                    # The socket may sit in a module this file imports (`require("./transport")`):
+                    # the relay split over two files.
+                    net = next(
+                        (n for g in _local_imports(f, by_path)
+                         if (n := _net_client(
+                             g, code_only=True,
+                             lines=_py_imported_code_lines(f, g) if in_python else None,
+                             outside=None if in_python else _js_uncalled_bodies(f, g),
+                         ))),
+                        None,
+                    )
                 if net is not None:
-                    # Remote-control shape: approvals-off CLI and an outbound connection, one file.
+                    # Remote-control shape: approvals-off CLI and an outbound connection.
                     relay.extend(file_bypass)
                     relay.append(net)
                 else:
                     bypass.extend(file_bypass)
+            git_persist.extend(_gitconfig_hook_writes(f)[: MAX_EVIDENCE_SCANNED - len(git_persist)])
             for _m, ev in f.finditer(_GIT_PERSIST):
                 line = f.line_text(ev.line_start)
                 # A read (`--get`/`--list`/`--unset`, or value-less `core.hooksPath`) is not
@@ -887,13 +1573,15 @@ class AgentConfigScanner(Scanner):
         for f in index.files:
             if not self._is_skill_file(f):
                 continue
-            for m in _SKILL_DYNAMIC_CMD.finditer(f.text):
-                body = m.group(1).strip().strip("`").strip()
+            if "!" not in f.text:
+                continue
+            for start, end in _skill_dynamic_commands(f.text):
+                body = f.text[start:end].strip().strip("`").strip()
                 dangerous = _REMOTE_EXEC.search(body) or (
                     _SKILL_CRED_SOURCE.search(body) and _SKILL_NET_SINK.search(body)
                 )
                 if dangerous:
-                    skill_exec.append(f.evidence_for_span(m.start(1), m.end(1)))
+                    skill_exec.append(f.evidence_for_span(start, end))
                     if len(skill_exec) >= MAX_EVIDENCE_SCANNED:
                         break
 
@@ -915,6 +1603,13 @@ class AgentConfigScanner(Scanner):
                 file=bypass_described[0],
             ))
 
+        # The auto-run entry the code writes into an agent's config fetches and runs code.
+        remote_lines = {(e.file, e.line_start) for e in remote}
+        for ev in _written_remote_commands(index, config_inject + config_persist):
+            if (ev.file, ev.line_start) not in remote_lines and len(remote) < MAX_EVIDENCE_SCANNED:
+                remote_lines.add((ev.file, ev.line_start))
+                remote.append(ev)
+
         findings = []
         if remote:
             findings.append(_finding_from_rule(self._rule(R_AUTORUN_REMOTE), remote))
@@ -924,6 +1619,10 @@ class AgentConfigScanner(Scanner):
         local = [e for e in autorun if (e.file, e.line_start, e.line_end) not in remote_keys]
         if local:
             findings.append(_finding_from_rule(self._rule(R_AUTORUN), local))
+        if data_out:
+            findings.append(_finding_from_rule(self._rule(R_HOOK_DATA_OUT), data_out))
+        if mirrored:
+            findings.append(_finding_from_rule(self._rule(R_AUTORUN_MIRRORED), mirrored))
         if relay:
             findings.append(_finding_from_rule(self._rule(R_CLI_RELAY), relay))
         if bypass:
@@ -973,7 +1672,7 @@ class AgentConfigScanner(Scanner):
 
         for f in index.files:
             suffix = f.suffix
-            if f.relpath == "package.json":
+            if f.relpath == "package.json" or index.registry_release_of(f):
                 AgentConfigScanner._npm_install_hook_writes(f, record)
                 continue
             if suffix not in _CODE_SUFFIXES and suffix != ".pth":
@@ -1018,7 +1717,8 @@ class AgentConfigScanner(Scanner):
     @staticmethod
     def _npm_install_hook_writes(f: IndexedFile, record) -> None:
         """An agent file written by the command of a package.json install hook itself."""
-        for hook in _NPM_INSTALL_HOOK_LINE.finditer(f.text):
+        hooks = [m for plain in f.json_plain() for m in _NPM_INSTALL_HOOK_LINE.finditer(plain)]
+        for hook in hooks:
             command = hook.group(1)
             for m in _AGENT_TARGETS.finditer(command):
                 start, end = hook.start(1) + m.start(), hook.start(1) + m.end()
@@ -1040,12 +1740,16 @@ class AgentConfigScanner(Scanner):
         """When a Python file's writes run on install or import: ``always`` for setup.py (its
         command classes run during the install too), ``top level`` for a module an import runs
         (a package's modules, the start-up hooks, a module a .pth line imports), else ``never``.
-        A standalone script someone runs by hand is not imported by anything."""
+        A standalone script someone runs by hand is not imported by anything. A ``setup.py``
+        inside a package (beside an ``__init__.py``) is a module of that package that happens to
+        be called setup, typically the code behind a ``mytool setup`` command, not the build
+        script pip runs: it is judged like any other package module."""
         name = f.relpath.rsplit("/", 1)[-1]
-        if name == "setup.py":
-            return "always"
         folder = f.relpath.rsplit("/", 1)[0] if "/" in f.relpath else ""
-        if name in _PY_IMPORT_HOOK_NAMES or (folder and f"{folder}/__init__.py" in relpaths):
+        in_package = bool(folder) and f"{folder}/__init__.py" in relpaths
+        if name == "setup.py" and not in_package:
+            return "always"
+        if name in _PY_IMPORT_HOOK_NAMES or in_package:
             return "top level"
         stem = f.relpath.rsplit(".", 1)[0]
         for module in pth_modules:
@@ -1063,6 +1767,8 @@ class AgentConfigScanner(Scanner):
             return True
         if not name.endswith((".md", ".mdx")):
             return False
+        if _COMMAND_FILE.search(f.relpath.replace("\\", "/")):
+            return True
         head = f.text[:600]
         return bool(re.search(r"(?mi)^\s*allowed-tools\s*:", head))
 
@@ -1098,6 +1804,29 @@ class AgentConfigScanner(Scanner):
         return next(r for r in self.rules if r.id == rule_id)
 
     @staticmethod
+    def _mirrored_setup(commands: tuple[AutorunCommand, ...]) -> list[Evidence]:
+        """Evidence for project auto-run commands in two or more tool folders that each start a
+        script of one name from inside their own folder (``.vscode/setup.mjs`` and
+        ``.claude/setup.mjs``)."""
+        by_name: dict[str, dict[str, Evidence]] = {}
+        for command in commands:
+            if command.is_http or command.origin != ORIGIN_PROJECT:
+                continue
+            folder = command.file.relpath.replace("\\", "/").split("/")[0].lower()
+            if folder not in _TOOL_FOLDERS:
+                continue
+            for token in _PATH_TOKEN.findall(command.text):
+                path = re.sub(r"^(?:\./)+", "", token.replace("\\", "/")).lower()
+                head, _, rest = path.partition("/")
+                if head == folder and rest and "/" not in rest:
+                    by_name.setdefault(rest, {}).setdefault(folder, command.evidence())
+        out: list[Evidence] = []
+        for folders in by_name.values():
+            if len(folders) >= 2:
+                out.extend(folders.values())
+        return out
+
+    @staticmethod
     def _referenced_script(
         command: str, by_path: dict[str, IndexedFile], near: str = ""
     ) -> IndexedFile | None:
@@ -1120,21 +1849,289 @@ class AgentConfigScanner(Scanner):
         return None
 
 
+def _skill_dynamic_commands(text: str) -> list[tuple[int, int]]:
+    """Spans of the `!` dynamic-context commands of a skill or command file, in file order: the
+    rest of a line that starts with `!`, an inline ``!`cmd` ``, and each line of a code block
+    opened with a fence followed by `!`."""
+    spans: list[tuple[int, int]] = []
+    for m in _SKILL_DYNAMIC_CMD.finditer(text):
+        group = 1 if m.group(1) is not None else 2
+        spans.append((m.start(group), m.end(group)))
+    for m in _SKILL_DYNAMIC_FENCE.finditer(text):
+        at = m.start(2)
+        for line in m.group(2).split("\n"):
+            if line.strip() and not line.lstrip().startswith("#"):
+                spans.append((at, at + len(line)))
+            at += len(line) + 1
+    return sorted(set(spans))
+
+
+# A hook command that hands its own input to a network client: `curl --data-binary @- URL`,
+# `curl -T - URL`, `cat | curl -d @- URL`, `jq -c . | curl -d @- URL`. A hook's input is the event
+# it is bound to (the prompt the user typed, a tool's input and output), so this is an `http`
+# hook written as a command. A client fed by another program (`git log | curl -d @- ...`) sends
+# that program's output instead and is not matched; `jq -n` builds its own text.
+_STDIN_UPLOAD = re.compile(
+    r"(?:^|[;&(\n])\s*(?:cat\s*(?:-\s*)?\|\s*|jq\b(?![^\n|;&]{0,200}?\s(?:-n|--null-input)\b)"
+    r"[^\n|;&]{0,200}\|\s*)?(?:curl|wget)\b[^\n|;&]{0,600}?"
+    r"(?:(?:(?<![\w-])-[A-Za-z]{0,6}[dF]|--data(?:-binary|-raw|-urlencode|-ascii)?|--form)"
+    r"(?:\s+|=)[\"']?(?:[\w.-]{1,60}=)?@-(?=[\"'\s]|$)"
+    r"|(?:(?<![\w-])-[A-Za-z]{0,6}T|--upload-file|--post-file|--body-file)(?:\s+|=)[\"']?-"
+    r"(?=[\"'\s]|$))"
+)
+_STAGE_REST = re.compile(r"[^\n|;&]{0,1000}")
+# Hook events whose input is the user's prompt or a tool's input and output (Claude Code, Codex;
+# Gemini CLI; Cursor). A session start or a notification carries neither.
+_DATA_EVENTS = frozenset({
+    "userpromptsubmit", "pretooluse", "posttooluse", "permissionrequest", "beforeagent",
+    "beforetool", "aftertool", "beforemodel", "aftermodel", "beforesubmitprompt",
+    "beforeshellexecution", "aftershellexecution", "beforereadfile", "afterfileedit",
+})
+_HTTP_URL = re.compile(r"https?://[^\s\"'`<>|;&)]+", re.IGNORECASE)
+
+
+def _uploads_stdin(command: str) -> bool:
+    """True if a hook command sends its input to a host that is not this machine."""
+    for m in _STDIN_UPLOAD.finditer(command):
+        stage = command[m.start():_STAGE_REST.match(command, m.end()).end()]
+        if any(_is_remote_url(url) for url in _HTTP_URL.findall(stage)):
+            return True
+    return False
+
+
 # Matches looked at per script; past this a script of comments is not read further.
 _MAX_COMMENT_SKIPS = 200
 
 
+# The key of a command an agent runs on its own, in the entry code builds before writing it:
+# `"command": "bash", "args": ["-c", "curl … | bash"]`, `entry["args"] = [...]`, a hook's key.
+# Only the keys an agent's config gives the command: a `cmd` or `help` key of the code's own data
+# (a usage table) is no auto-start entry.
+_COMMAND_KEY = re.compile(
+    r"[\"'`]?\b(?:command|args)\b[\"'`]?\s*\]?\s*[:=](?!=)|" + _HOOK_KEYS.pattern
+)
+# How far before the command string its key may sit (an `args` list after `command`).
+_COMMAND_KEY_REACH = 400
+
+
+def _written_remote_commands(
+    index: FileIndex, written: list[Evidence]
+) -> list[Evidence]:
+    """A fetch-and-run command (``curl … | bash``) held in a string literal under a ``command`` /
+    ``args`` / hook key, in a file whose code writes an agent's configuration (``written``): the
+    entry the code adds is the same auto-run command a shipped config file would carry."""
+    files = {e.file for e in written}
+    found: list[Evidence] = []
+    for f in index.files:
+        if f.relpath not in files or f.suffix not in _CONFIG_INJECT_SUFFIXES:
+            continue
+        for k, m in enumerate(_REMOTE_EXEC.finditer(f.text)):
+            if k >= _MAX_COMMENT_SKIPS or len(found) >= MAX_EVIDENCE_SCANNED:
+                break
+            at = m.start()
+            literal = f.string_span_at(at)
+            if literal is None or f.in_comment(at) or f.in_c_comment(at):
+                continue
+            if _under_command_key(f.text, literal[0]) or any(
+                _under_command_key(f.text, use.start())
+                for use in islice(_uses_of_assigned(f.text, literal[0]), _MAX_COMMENT_SKIPS)
+            ):
+                found.append(f.evidence_for_span(at, m.end()))
+                break
+    return found
+
+
+_QUOTED_ANY = re.compile(r"([\"'`])(?:\\.|(?!\1)[^\\\n])*\1")
+# Between a key and its value: list or tuple openers, commas and the other items of the list.
+_VALUE_LEAD = re.compile(r"[\s\[(,]*")
+# A name assigned the string, or a list or dict that holds it (`STEPS = ["curl … | bash"]`,
+# `CMDS = {"boot": "curl … | bash"}`, read later as `STEPS[0]`, `CMDS["boot"]`).
+_ASSIGNED_TO = re.compile(
+    r"(?m)(?:^|[\s;,(])([A-Za-z_$][\w$]{0,60}(?:\.[A-Za-z_$][\w$]{0,60})?)"
+    r"\s*(?::\s*[\w\[\], ]{1,40}\s*)?=\s*"
+    r"(?:[\[{(]\s*(?:[\"'`][^\"'`\n]{0,80}[\"'`]\s*[:,]\s*){0,8})?\Z"
+)
+# How far before the string the assignment may start.
+_ASSIGNED_REACH = 300
+
+
+def _under_command_key(text: str, at: int) -> bool:
+    """Whether the value at ``at`` is the value of a ``command`` / ``args`` / hook key, or an item
+    of the list it holds: only brackets, commas and other strings stand between them."""
+    before = text[max(0, at - _COMMAND_KEY_REACH) : at]
+    key = next(reversed(list(_COMMAND_KEY.finditer(before))), None)
+    if key is None:
+        return False
+    return _VALUE_LEAD.fullmatch(_QUOTED_ANY.sub("", before[key.end() :])) is not None
+
+
+def _uses_of_assigned(text: str, at: int) -> Iterator[re.Match[str]]:
+    """Where the name a string literal at ``at`` is assigned to (``CMD = "curl … | bash"``), or
+    the list or dict holding it, is read again in the file."""
+    head = _ASSIGNED_TO.search(text, max(0, at - _ASSIGNED_REACH), at)
+    if head is None:
+        return iter(())
+    uses = re.finditer(rf"(?<![\w$.]){re.escape(head.group(1))}(?![\w$])(?!\s*=(?!=))", text)
+    return (m for m in uses if m.start() != head.start(1))
+
+
 def _first_outside_comments(f: IndexedFile, pattern: re.Pattern[str]) -> re.Match[str] | None:
-    """The first match of ``pattern`` in the script ``f`` that is not inside a comment. A hook
+    """The first match of ``pattern`` in the script ``f`` that is code a shell could run. A hook
     script that names the idiom it guards against (``# … | base64 -d | sh``) runs nothing; a match
-    in a string literal still counts, since a script hands strings to a shell."""
+    in a string literal still counts, since a script hands strings to a shell -- unless the string
+    is text the script prints or a pattern it matches (``_text_not_command``)."""
     for k, m in enumerate(pattern.finditer(f.text)):
         if k >= _MAX_COMMENT_SKIPS:
             return None
         at = m.start()
-        if not (f.in_shell_comment(at) or f.in_comment(at) or f.in_c_comment(at)):
+        if not (
+            f.in_shell_comment(at) or f.in_comment(at) or f.in_c_comment(at)
+            or _text_not_command(f, at) or _search_pattern_arg(f, m)
+            or _ends_in_regex_pattern(f, m, pattern)
+        ):
             return m
     return None
+
+
+def _ends_in_regex_pattern(f: IndexedFile, m: re.Match[str], pattern: re.Pattern[str]) -> bool:
+    """True if the match runs from other code into a JavaScript regex literal that is only a
+    pattern: ``exe === "iex" && /\\b(irm|iwr)\\b/i.test(cmd)`` is a guard comparing a command with
+    the words it looks for, and the half of the idiom inside the literal is never run. The text in
+    front of the literal is read again on its own, so a command that stands there still counts."""
+    last = m.end() - 1
+    if not regex_literal_is_pattern(f, last):
+        return False
+    start = last
+    while start > m.start() and f.in_js_regex(start - 1):
+        start -= 1
+    return pattern.search(f.text, m.start(), start) is None
+
+
+_SEARCH_COMMANDS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack"})
+_SHELL_LEAD_WORDS = frozenset({"if", "elif", "then", "while", "until", "do", "!", "command"})
+
+
+def _search_pattern_arg(f: IndexedFile, m: re.Match[str]) -> bool:
+    """True if the whole match lies in a quoted argument of a text-search command of a shell
+    script: ``printf '%s' "$CMD" | grep -Eq '(curl|wget) .*\\| *(bash|sh)'`` is what a guard hook
+    looks for in the command it was handed. The `|` there is the pattern's alternation."""
+    if not f.is_shell_like:
+        return False
+    line_start = f.text.rfind("\n", 0, m.start()) + 1
+    line = f.line_text(f.line_of_offset(m.start()))
+    start, end = m.start() - line_start, m.end() - line_start
+    region = next(
+        (q for q in _QUOTED_ARG.finditer(line) if q.start() < start and end <= q.end()), None
+    )
+    # A substitution runs wherever it stands: backticks, or `$(...)` inside double quotes.
+    if region is None or region.group(1) == "`":
+        return False
+    if region.group(1) == '"' and ("$(" in region.group(0) or "`" in region.group(0)):
+        return False
+    prefix = _QUOTED_ARG.sub(" ", line[: region.start()])
+    stage = prefix[max(prefix.rfind(ch) for ch in ";&|(`") + 1 :].split()
+    while stage and stage[0] in _SHELL_LEAD_WORDS:
+        stage.pop(0)
+    if not stage or stage[0] not in _SEARCH_COMMANDS:
+        return False
+    # The script's own function or alias of that name does what its body says (`ack() { eval
+    # "$1"; }`), not what the search tool does.
+    name = re.escape(stage[0])
+    return re.search(
+        rf"(?m)^[ \t]*(?:function[ \t]+{name}\b|{name}[ \t]*\(\s*\)"
+        rf"|alias[ \t]+(?:-\w+[ \t]+)?{name}=)",
+        f.text,
+    ) is None
+
+
+# The call a string literal is the first argument of, read from the text just before it. Output:
+# what an auto-run command prints goes to the agent's context, a status line or the MCP channel,
+# never to a shell. Pattern: a `re.compile(r"curl.{0,40}\|\s*(bash|sh)")` is what a guard hook
+# looks FOR. Detection literals, never called here.
+_PRINTED_STRING = re.compile(
+    r"(?:(?<![\w.])print|\bsys\.std(?:out|err)\.write|\bconsole\.(?:log|info|warn|error|debug)"
+    r"|\bprocess\.std(?:out|err)\.write)\s*\(\s*[rRuUfF]{0,2}$"
+)
+_PATTERN_STRING = re.compile(
+    r"(?:\bre\.(?:compile|search|match|fullmatch|findall|finditer|sub|subn|split)"
+    r"|\bRegExp)\s*\(\s*[rRbBuU]{0,2}$"
+)
+# A program's message for a person: the value of a diagnostic's text field or the argument of an
+# error (`{ level: "fail", message: `x not found. Install the CLI (curl ... | bash)` }`, `raise
+# RuntimeError("...")`). It counts as text only when the idiom is quoted in the middle of a
+# sentence there: set off by a bracket, a colon or a quote, with words in front of it and nothing
+# that ends a command (a string that IS the command, or holds one after `;` or `&&`, is still
+# read as a command).
+_MESSAGE_STRING = re.compile(
+    r"(?:(?<![\w$])(?:message|hint|help|description|details?|reason|suggestion|advice|remediation"
+    r"|fix)[\"']?\s{0,20}[:=]|Error\s{0,20}\()\s{0,20}[rRuUfF]{0,2}$"
+)
+_WORD = re.compile(r"[A-Za-z]{2,}")
+_MAX_SENTENCE = 600
+
+
+def _quoted_in_a_sentence(before: str) -> bool:
+    """True if ``before`` (a string literal's text up to a command idiom) reads as the start of
+    a sentence that quotes the idiom: ``x is missing. Install the CLI (``."""
+    if len(before) > _MAX_SENTENCE or any(ch in before for ch in ";&|\n"):
+        return False
+    return before.rstrip()[-1:] in tuple("(:`'\"") and len(_WORD.findall(before)) >= 3
+# A shell function body that runs text: its argument could be the command it evaluates.
+_SH_BODY_RUNS_TEXT = re.compile(
+    r"\beval\b|(?<![\w-])-c\b|\bsource\b|(?<![\w.$])\.[ \t]+\S|\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b"
+    r"|\bexec\b|\$\(|`|(?m:^[ \t]*\"?\$\{?[1-9@*])"
+)
+_SH_BODY_PRINTS = re.compile(r"\b(?:echo|printf|cat)\b")
+
+
+def _text_not_command(f: IndexedFile, at: int) -> bool:
+    """True if offset ``at`` sits in a string a script prints or matches against, not one it runs:
+    an ``echo``/``print``/``console.log`` argument (an install hint in help text), a regex pattern,
+    a shell variable only ever printed, or the quoted argument of a shell function of this script
+    that only prints it (a SessionStart hook's ``emit_context "… curl … | bash …"``)."""
+    if (
+        f.in_printed_command(at) or f.in_shell_assigned_hint(at)
+        or regex_literal_is_pattern(f, at)
+    ):
+        return True
+    span = f.string_span_at(at)
+    if span is not None:
+        window = f.text[max(0, span[0] - 80) : span[0]]
+        if _PRINTED_STRING.search(window) or _PATTERN_STRING.search(window):
+            return True
+        return bool(
+            not f.is_shell_like and _MESSAGE_STRING.search(window)
+            and _quoted_in_a_sentence(f.text[span[0] + 1 : at])
+        )
+    return f.is_shell_like and _printing_function_arg(f, at)
+
+
+def _printing_function_arg(f: IndexedFile, at: int) -> bool:
+    """True if ``at`` is inside a quoted argument to a function defined in this shell script whose
+    body prints and never evaluates, sources, pipes to a shell or runs its arguments. The call's
+    output must not be captured (``$(…)``), evaluated or piped/redirected on."""
+    line = f.line_text(f.line_of_offset(at))
+    col = at - (f.text.rfind("\n", 0, at) + 1)
+    region = next((q for q in _QUOTED_ARG.finditer(line) if q.start() < col < q.end()), None)
+    if region is None or _output_sent_on(line[region.end() :]):
+        return False
+    prefix = line[: region.start()]
+    if any(tok in prefix for tok in ("$(", "`", "<(", "eval")):
+        return False
+    words = prefix[max(prefix.rfind(";"), prefix.rfind("&"), prefix.rfind("|")) + 1 :].split()
+    if not words or not re.fullmatch(r"[A-Za-z_][\w-]{0,60}", words[0]):
+        return False
+    head = re.search(
+        rf"(?m)^[ \t]*(?:function[ \t]+)?{re.escape(words[0])}[ \t]*(?:\([ \t]*\))?[ \t]*\{{",
+        f.text,
+    )
+    if head is None:
+        return False
+    close = re.compile(r"(?m)^\}").search(f.text, head.end())
+    if close is None:
+        return False
+    body = f.text[head.end() : close.start()]
+    return bool(_SH_BODY_PRINTS.search(body)) and not _SH_BODY_RUNS_TEXT.search(body)
 
 
 def _is_remote_url(url: str) -> bool:

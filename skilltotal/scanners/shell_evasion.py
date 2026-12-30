@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import bisect
 import re
+from functools import lru_cache
 
 from skilltotal.file_index import FileIndex, IndexedFile
 from skilltotal.models import Capability, Evidence, NeedsReview, Severity, ThreatClass
@@ -21,9 +22,10 @@ from skilltotal.scanners.base import (
     Scanner,
     ScanResult,
     _finding_from_rule,
+    _rule_matches,
     alternation,
-    findings_from_rules,
 )
+from skilltotal.scanners.postex import _FileScan
 
 # Where these idioms appear: shell, PowerShell, batch, and source that shells out.
 _EVASION_SUFFIXES = (
@@ -321,20 +323,553 @@ _PS_RULE = RuleSpec(
 )
 
 
-def _ps_cradle_spans(f: IndexedFile) -> list[tuple[int, int]]:
+def _ps_cradle_spans(f: IndexedFile) -> list[tuple[int, int, bool]]:
     """Spans in ``f`` of a PowerShell download-and-execute cradle: the same-line / piped forms,
-    plus a two-statement form where Invoke-Expression runs a variable assigned from a download."""
-    spans: list[tuple[int, int]] = []
+    plus a two-statement form where Invoke-Expression runs a variable assigned from a download.
+    The flag is True when the cradle runs a published installer script (``_installer_cradle``)."""
+    spans: list[tuple[int, int, bool]] = []
     for m in _PS_CRADLE.finditer(f.text):
-        if m.end() > m.start():
-            spans.append((m.start(), m.end()))
+        if m.end() > m.start() and not _cradle_as_text(f.text, m):
+            # `iex (irm <url>)` ends the match at the download verb: its address follows, up to
+            # the end of the statement.
+            end = _PS_STATEMENT_END.search(f.text, m.end())
+            statement = f.text[m.start() : end.start() if end else len(f.text)]
+            spans.append((m.start(), m.end(), _installer_only(statement)))
     assigned: set[str] | None = None
     for m in _PS_IEX_VAR.finditer(f.text):
         if assigned is None:
             assigned = _download_assigned(f.text)
         if m.group(1).casefold() in assigned:
-            spans.append((m.start(), m.end()))
+            spans.append((m.start(), m.end(), _assigned_installer(f.text, m.group(1))))
     return spans
+
+
+# The PowerShell twin of `curl -LsSf https://host/install.sh | sh`: a script published under an
+# installer's name (install.ps1, setup.ps1, bootstrap.ps1, get-x.ps1) at a literal https address,
+# which a reader can fetch and read (uv, bun, deno, pnpm document theirs this way). The shell,
+# Python and Node.js rules report that as a risky construct (ST-SHELL-PIPE-EXEC*), because honest
+# bootstrap code does it; it is reported here the same way, under ST-SHELL-EVASION, the rule that
+# already carries the risky reading of the one-line cradle. A computed or plain-http address, a raw
+# IP, or a payload with any other name (`/payload`, `Invoke-Mimikatz.ps1`) stays malicious.
+_INSTALLER_URL = re.compile(
+    r"https://(?!\d{1,3}(?:\.\d{1,3}){3}[:/])[A-Za-z0-9.-]+(?::\d+)?/(?:[\w.~%-]+/)*"
+    r"(?:install|setup|bootstrap|get)[\w.-]*\.ps1(?=[\s\"'`)|;]|$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+_ANY_URL = re.compile(r"\b[a-z][a-z0-9+.-]{1,20}://", re.IGNORECASE)
+_PS_STATEMENT_END = re.compile(r"[;\n]")
+
+
+def _installer_only(statement: str) -> bool:
+    """True if the statement fetches from addresses, and every one is a published installer."""
+    urls = list(_ANY_URL.finditer(statement))
+    return bool(urls) and all(_INSTALLER_URL.match(statement, u.start()) for u in urls)
+
+
+def _assigned_installer(text: str, name: str) -> bool:
+    """True if every line that assigns ``$name`` a download fetches a published installer."""
+    lines = [text[start:end] for start, end in _ps_assignments(text).get(name.lower(), ())
+             if _PS_DOWNLOAD_WORD.search(text, start, end)]
+    return bool(lines) and all(_installer_only(line) for line in lines)
+
+
+@lru_cache(maxsize=4)
+def _ps_assignments(text: str) -> dict[str, list[tuple[int, int]]]:
+    """``{name: spans of the rest of the line}`` of every ``$name = ...``; a second assignment of
+    the same name further along such a line is part of the first one's."""
+    found: dict[str, list[tuple[int, int]]] = {}
+    end = -1
+    for m in _PS_ASSIGN.finditer(text):
+        if m.end() > end:
+            end = text.find("\n", m.end())
+            end = len(text) if end < 0 else end
+        spans = found.setdefault(m.group(1).lower(), [])
+        if not spans or m.start() >= spans[-1][1]:
+            spans.append((m.end(), end))
+    return found
+
+
+_PS_ASSIGN = re.compile(r"\$(\w+)\s*=\s*")
+
+
+# A double-quoted PowerShell string (a backtick escapes the next character) or a single-quoted one
+# (`''` is a quote inside it).
+_PS_STRING = re.compile(r"\"(?:`.|[^\"`\n])*\"|'(?:''|[^'\n])*'")
+_PS_PRINT = re.compile(
+    r"\b(?:Write-(?:Host|Output|Warning|Information|Verbose)|echo)\b[^;|\n]*$", re.IGNORECASE
+)
+
+
+# The right-hand operand of a comparison operator is a pattern: `$body -notmatch
+# '(invoke-webrequest|invoke-expression|downloadstring)'` checks a file for these words.
+# The operator needs a value on its left: `-split '<text>'` with nothing before it is the unary
+# form, which hands the text's words on (`iex ((-split 'irm <url> | iex') -join ' ')`).
+_PS_COMPARE = re.compile(
+    r"[\w)\]}'\"]\s*-[ci]?(?:not)?(?:match|like|replace|split|contains|in)\s*$", re.IGNORECASE
+)
+_PS_ENDS_WITH_IEX = re.compile(rf"\|\s*{_PS_IEX}$", re.IGNORECASE)
+# Invoke-Expression takes one command and no further words: `irm <address> | iex   guided setup`
+# inside a string is a usage line (the command, then what it does), which would fail if run.
+_PS_WORD_AFTER = re.compile(r"[ \t]+[A-Za-z]")
+
+
+def _cradle_as_text(text: str, m: re.Match[str]) -> bool:
+    """True if the cradle match is a pattern being compared against, or a usage line."""
+    line_start = text.rfind("\n", 0, m.start()) + 1
+    line_end = text.find("\n", m.start())
+    line = text[line_start : len(text) if line_end == -1 else line_end]
+    start, end = m.start() - line_start, m.end() - line_start
+    holder = next((s for s in _PS_STRING.finditer(line) if s.start() < start < s.end()), None)
+    if holder is None:
+        return False
+    if _PS_COMPARE.search(line, 0, holder.start()):
+        return True
+    return bool(
+        end < holder.end() - 1
+        and _PS_ENDS_WITH_IEX.search(m.group(0))
+        and _PS_WORD_AFTER.match(line, end)
+    )
+
+
+def _in_printed_parameter(f: IndexedFile, offset: int) -> bool:
+    """True if ``offset`` is in the quoted value of a named argument (`Test-Tool -Hint "..."`) to a
+    function this file defines, whose parameter the file only ever prints.
+
+    An installer that lists missing tools passes each one's install command as text to a helper
+    that writes it on the console. The PowerShell twin of a shell hint variable that is only
+    echoed (``IndexedFile.in_shell_assigned_hint``): the command is shown to a person, not run.
+    A parameter used anywhere else (passed on, run with Invoke-Expression) keeps the match.
+    """
+    line_no = f.line_of_offset(offset)
+    line = f.line_text(line_no)
+    col = offset - (f.text.rfind("\n", 0, offset) + 1)
+    strings = list(_PS_STRING.finditer(line))
+    holder = next((s for s in strings if s.start() < col < s.end()), None)
+    if holder is None:
+        return False
+    prefix = line[: holder.start()]
+    for s in reversed(strings):
+        if s.end() <= holder.start():
+            prefix = prefix[: s.start()] + " " * (s.end() - s.start()) + prefix[s.end():]
+    param = re.search(r"\s-(\w+)\s*:?\s*$", prefix)
+    command = re.match(r"\s*([A-Za-z][\w-]*)", re.split(r"[;|{(=]", prefix)[-1])
+    if param is None or command is None:
+        return False
+    if not re.search(rf"\bfunction\s+{re.escape(command.group(1))}\b", f.text, re.IGNORECASE):
+        return False
+    printed = 0
+    for use in re.finditer(rf"\${re.escape(param.group(1))}\b", f.text, re.IGNORECASE):
+        if re.search(r"\]\s*$", f.text[max(0, use.start() - 40) : use.start()]):
+            continue  # the declaration, `[string]$Hint`
+        start = f.text.rfind("\n", 0, use.start()) + 1
+        if not _PS_PRINT.search(f.text[start : use.start()]):
+            return False
+        printed += 1
+    return printed > 0
+
+
+# `$line = "irm <address> | iex"` whose only later use is `throw "...: $line"` tells a person which
+# install line to use; the script runs none of it.
+_PS_HINT_ASSIGN = re.compile(r"(?:^|[;{}])\s*\$(\w+)\s*=\s*$")
+_PS_STATEMENT_REST = re.compile(r"\s*(?:[;}]|$)")
+# A statement that starts with a message command. Write-Output and echo are left out: what they
+# write is the value of the statement, which a caller can capture and run.
+_PS_MESSAGE_HEAD = re.compile(
+    r"(?:^|[;{}])\s*(?:throw|Write-(?:Host|Warning|Error|Verbose|Debug|Information))\b"
+    r"[^;|&{}()<>\n]*$",
+    re.IGNORECASE,
+)
+_PS_MESSAGE_REST = re.compile(r"[^;|&{}()<>$\n]*(?:[;}]|$)")
+# Anything that turns text into code, or reaches a variable or a message by another road.
+_PS_RUNS_TEXT = re.compile(
+    rf"\b{_PS_IEX}\b|\bInvoke-Command\b|\bicm\b|scriptblock|InvokeScript|InvokeCommand|AddScript"
+    r"|\bGet-Variable\b|\bgv\b|\bVariable:|PSVariable|Start-Transcript"
+    r"|\b(?:powershell|pwsh)\b[^\n]*\$(?:_|PSItem|Error)\b"
+    r"|\$(?:_|PSItem|Error)\b[^\n]*(?:\b(?:Set-Content|Add-Content|Out-File|WriteAllText)\b|>)",
+    re.IGNORECASE,
+)
+
+
+def _ps_line_at(text: str, offset: int) -> tuple[str, int]:
+    """The line of ``text`` that holds ``offset``, and the offset of its first character."""
+    start = text.rfind("\n", 0, offset) + 1
+    end = text.find("\n", offset)
+    return text[start : len(text) if end == -1 else end], start
+
+
+_PS_FUNCTION_NAME = re.compile(r"function\s+[A-Za-z][\w-]*\s*", re.IGNORECASE)
+_PS_PARAM_BLOCK = re.compile(r"\s*(?:\[[^\]\n]*\]\s*)*param\s*(?=\()", re.IGNORECASE)
+_PS_FOREACH = re.compile(r"\bforeach\s*(\()\s*\$(\w+)\s+in\b", re.IGNORECASE)
+# `. <command>` at the start of a statement runs it in the caller's scope (dot-sourcing), so the
+# variables of a function run that way outlive it.
+_PS_DOT_SOURCE = re.compile(r"(?:^|[;{}(|&=])[ \t]*\.[ \t]+[^\s.]", re.MULTILINE)
+
+
+def _ps_code_brackets(text: str) -> tuple[dict[int, int], list[int]] | None:
+    """The bracket pairs of a PowerShell script's code (opening offset -> closing offset of each
+    `(` and `{` outside comments, strings and here-strings; a `$( )` inside a double-quoted
+    string is code), and the offsets of its `function` keywords. None if the brackets do not
+    balance, so a caller relies on no structure it may have misread."""
+    pairs: dict[int, int] = {}
+    functions: list[int] = []
+    stack: list[tuple[int, bool]] = []  # opening offset, and whether it opened `$(` in a string
+    in_string = False
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if in_string:
+            if ch == "`" or (ch == '"' and text[i + 1 : i + 2] == '"'):
+                i += 2
+            elif ch == '"':
+                in_string = False
+                i += 1
+            elif ch == "$" and text[i + 1 : i + 2] == "(":
+                stack.append((i + 1, True))
+                in_string = False
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "`":
+            i += 2
+        elif ch == "<" and text[i + 1 : i + 2] == "#":
+            end = text.find("#>", i + 2)
+            if end == -1:
+                return None
+            i = end + 2
+        elif ch == "#" and (i == 0 or text[i - 1] in _PS_TOKEN_START):
+            end = text.find("\n", i)
+            i = n if end == -1 else end + 1
+        elif ch == "@" and text[i + 1 : i + 2] in ('"', "'") and (
+            opened := _PS_HERE_OPEN.match(text, i + 2)
+        ):
+            close = text.find("\n" + text[i + 1] + "@", opened.end() - 1)
+            if close == -1:
+                return None
+            i = close + 3
+        elif ch == '"':
+            in_string = True
+            i += 1
+        elif ch == "'":
+            i = _ps_quoted_end(text, i)
+        elif ch in "({":
+            stack.append((i, False))
+            i += 1
+        elif ch in ")}":
+            if not stack or "({".index(text[stack[-1][0]]) != ")}".index(ch):
+                return None
+            start, in_string = stack.pop()
+            pairs[start] = i
+            i += 1
+        else:
+            if (i == 0 or text[i - 1] in _PS_TOKEN_START) and _PS_FUNCTION_NAME.match(text, i):
+                functions.append(i)
+            i += 1
+    if stack or in_string:
+        return None
+    return pairs, functions
+
+
+def _ps_declares(params: str, name: str) -> bool:
+    """True if the parameter list ``params`` declares ``$name`` and mentions it nowhere else (a
+    default value such as `$x = $name` reads the caller's variable of that name)."""
+    mentions = list(re.finditer(rf"\${name}\b", params, re.IGNORECASE))
+    return len(mentions) == 1 and bool(
+        re.search(r"[(,\]]\s*$", params[: mentions[0].start()])
+        and re.match(r"\s*[,)=]", params[mentions[0].end() :])
+    )
+
+
+def _ps_other_variables(f: IndexedFile, at: int, name: str) -> list[tuple[int, int]]:
+    """Spans of the script where ``$name`` is another variable than the one a statement at ``at``
+    assigns inside a function: the whole of any other function that declares ``$name`` as a
+    parameter, and the loop variable and body of a `foreach ($name in ...)` outside that function.
+
+    A variable assigned in a function lives in that function's scope; another function that
+    binds the same name reads its own. Nothing is returned (every mention then counts) when the
+    assignment is in no function, the brackets of the script do not balance, or the script
+    dot-sources anything, which would run the function in its caller's scope.
+    """
+    text = f.text
+    structure = _ps_code_brackets(text)
+    if structure is None:
+        return []
+    if any(not f.in_shell_comment(m.end() - 1) for m in _PS_DOT_SOURCE.finditer(text)):
+        return []
+    pairs, heads = structure
+    functions: list[tuple[int, int, str]] = []  # start, end, parameter text
+    for head in heads:
+        j = _PS_FUNCTION_NAME.match(text, head).end()  # type: ignore[union-attr]
+        params = ""
+        if text[j : j + 1] == "(":
+            if j not in pairs:
+                continue
+            params, j = text[j : pairs[j] + 1], pairs[j] + 1
+            while text[j : j + 1].isspace():
+                j += 1
+        if text[j : j + 1] != "{" or j not in pairs:
+            continue
+        block = _PS_PARAM_BLOCK.match(text, j + 1)
+        if block is not None and block.end() in pairs:
+            params += text[block.end() : pairs[block.end()] + 1]
+        functions.append((head, pairs[j] + 1, params))
+    home = max((s for s in functions if s[0] <= at < s[1]), default=None, key=lambda s: s[0])
+    if home is None:
+        return []
+    spans = [
+        (start, end)
+        for start, end, params in functions
+        if (end <= home[0] or start >= home[1]) and _ps_declares(params, name)
+    ]
+    for loop in _PS_FOREACH.finditer(text):
+        paren = loop.start(1)
+        if (
+            loop.group(2).casefold() != name.casefold()
+            or home[0] <= loop.start() < home[1]
+            or paren not in pairs
+        ):
+            continue
+        brace = pairs[paren] + 1
+        while text[brace : brace + 1].isspace():
+            brace += 1
+        if brace in pairs:
+            spans.append((loop.start(2) - 1, loop.end(2)))
+            spans.append((brace, pairs[brace] + 1))
+    return spans
+
+
+def _in_message_variable(f: IndexedFile, offset: int) -> bool:
+    """True if ``offset`` is in a quoted string that is the whole value of `$name = "..."`, and
+    the script does nothing with ``$name`` but assign it text and put it in a message.
+
+    Every other mention of ``$name`` must be an assignment, a part of the text assigned to the
+    same name, or a part of the message of a statement that begins with `throw` or a `Write-*`
+    message command and hands nothing on. The script must also have no way to run text at all
+    (Invoke-Expression, a script block made from text, a look-up of a variable by name, an error
+    record handed to an interpreter or written to a file), so the message cannot come back as
+    code. A value built in a `$( )` subexpression, a scoped or braced spelling of the name, or any
+    other use keeps the match. A mention in a comment, or where the name is another function's
+    own variable (``_ps_other_variables``), is not a use of this one.
+    """
+    text = f.text
+    line, line_start = _ps_line_at(text, offset)
+    col = offset - line_start
+    holder = next((s for s in _PS_STRING.finditer(line) if s.start() < col < s.end()), None)
+    if holder is None:
+        return False
+    assigned = _PS_HINT_ASSIGN.search(line, 0, holder.start())
+    if (
+        assigned is None
+        or assigned.end() != holder.start()
+        or not _PS_STATEMENT_REST.match(line, holder.end())
+        or (holder.group(0)[0] == '"' and _in_ps_subexpression(line[holder.start() + 1 : col]))
+    ):
+        return False
+    name = re.escape(assigned.group(1))
+    if re.search(rf"\$\{{[^}}\n]*{name}\s*\}}|\$\w+:{name}\b", text, re.IGNORECASE):
+        return False
+    own: list[tuple[int, int]] = []  # the strings assigned to the name
+    others = _ps_other_variables(f, line_start + assigned.start(1) - 1, name)
+    for use in re.finditer(rf"\${name}\b", text, re.IGNORECASE):
+        if f.in_shell_comment(use.start()) or any(a <= use.start() < b for a, b in others):
+            continue
+        use_line, start = _ps_line_at(text, use.start())
+        at = use.start() - start
+        strings = list(_PS_STRING.finditer(use_line))
+        value = next((s for s in strings if s.start() >= use.end() - start), None)
+        if (
+            value is not None
+            and re.fullmatch(r"\s*=\s*", use_line[use.end() - start : value.start()])
+            and _PS_HINT_ASSIGN.search(use_line, 0, value.start()) is not None
+            and _PS_STATEMENT_REST.match(use_line, value.end())
+        ):
+            own.append((start + value.start(), start + value.end()))
+            continue
+        inside = next((s for s in strings if s.start() < at < s.end()), None)
+        if inside is None:
+            head, rest = use_line[:at], use_line[use.end() - start :]
+        else:
+            if inside.group(0)[0] == "'" or _in_ps_subexpression(use_line[inside.start() + 1 : at]):
+                return False
+            head, rest = use_line[: inside.start()], use_line[inside.end() :]
+            target = _PS_HINT_ASSIGN.search(head)
+            if (
+                target is not None
+                and target.group(1).casefold() == assigned.group(1).casefold()
+                and _PS_STATEMENT_REST.match(rest)
+            ):
+                continue
+        if not _PS_MESSAGE_HEAD.search(head) or not _PS_MESSAGE_REST.match(rest):
+            return False
+    for token in _PS_RUNS_TEXT.finditer(text):
+        if f.in_shell_comment(token.start()):
+            continue
+        if not any(a <= token.start() and token.end() <= b for a, b in own):
+            return False
+    return True
+
+
+# A PowerShell here-string: `@"` or `@'` ends its line and the text runs to a line that starts with
+# `"@` / `'@`. Usage text of an installer is written this way, and the command it shows a reader
+# (`irm <address> | iex`) is text on the console, not a statement of the script.
+_PS_HERE_OPEN = re.compile(r"[ \t]*\r?\n")
+_PS_TOKEN_START = frozenset(" \t\r\n;{}(|")
+# After the closing mark: nothing, or the text piped to an output command.
+_PS_PRINT_PIPE = re.compile(
+    r"\s*(?:\|\s*(?:Write-Host|Write-Output|Out-Host)\b[^|;&\n]*)?", re.IGNORECASE
+)
+# Before the opening mark: an output command with plain switches (`Write-Host -NoNewline`).
+_PS_PRINT_HEAD = re.compile(
+    r"\s*(?:Write-(?:Host|Output|Warning|Information|Verbose)|echo)\b[^;|&(){}$\n]*",
+    re.IGNORECASE,
+)
+_PS_HERE_ASSIGN = re.compile(r"\s*\$(\w+)\s*=\s*")
+_PS_FUNCTION = re.compile(r"\bfunction\s+([A-Za-z][\w-]*)", re.IGNORECASE)
+# A line that hands a function's output on (assignment, call operator, pipe, subexpression).
+_PS_CAPTURE = re.compile(r"[=&|]|[$@]\(")
+
+
+def _ps_quoted_end(text: str, i: int) -> int:
+    """Offset after the PowerShell string that opens at ``i`` (the end of the text if unclosed)."""
+    quote, n = text[i], len(text)
+    j = i + 1
+    while j < n:
+        ch = text[j]
+        if ch == "`" and quote == '"':
+            j += 2
+        elif ch == quote:
+            if text[j + 1 : j + 2] != quote:
+                return j + 1
+            j += 2
+        else:
+            j += 1
+    return n
+
+
+def _ps_here_strings(text: str) -> list[tuple[int, int, int, str]]:
+    """The here-strings of a PowerShell script as ``(opening mark, body start, closing mark,
+    quote)`` offsets, in order. One pass that steps over comments and ordinary strings, so a mark
+    written inside either opens nothing."""
+    found: list[tuple[int, int, int, str]] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "#" and i and text[i - 1] == "<":
+            end = text.find("#>", i + 1)
+            if end == -1:
+                break
+            i = end + 2
+        elif ch == "#" and (i == 0 or text[i - 1] in _PS_TOKEN_START):
+            end = text.find("\n", i)
+            if end == -1:
+                break
+            i = end + 1
+        elif ch == "@" and text[i + 1 : i + 2] in ('"', "'"):
+            quote = text[i + 1]
+            opened = _PS_HERE_OPEN.match(text, i + 2)
+            if opened is None:
+                i += 1  # `@"..."` on one line: an ordinary string, read on the next step
+                continue
+            close = text.find("\n" + quote + "@", opened.end() - 1)
+            if close == -1:
+                break
+            found.append((i, opened.end(), close + 1, quote))
+            i = close + 3
+        elif ch in "\"'":
+            i = _ps_quoted_end(text, i)
+        else:
+            i += 1
+    return found
+
+
+def _in_ps_subexpression(body: str) -> bool:
+    """True if ``body``, the start of a double-quoted here-string, ends inside `$( ... )`:
+    PowerShell runs a subexpression while it builds the string."""
+    depth, i = 0, 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "`":
+            i += 2
+            continue
+        if depth == 0:
+            if ch == "$" and body[i + 1 : i + 2] == "(":
+                depth = 1
+                i += 1
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        i += 1
+    return depth > 0
+
+
+def _ps_only_printed(text: str, name: str, skip: int) -> bool:
+    """True if every use of ``$name`` (other than the one at ``skip``) follows an output command
+    on its line."""
+    for use in re.finditer(rf"\${re.escape(name)}\b", text, re.IGNORECASE):
+        if use.start() == skip:
+            continue
+        start = text.rfind("\n", 0, use.start()) + 1
+        if not _PS_PRINT.search(text[start : use.start()]):
+            return False
+    return True
+
+
+def _ps_only_called_as_statement(text: str, name: str) -> bool:
+    """True if every call of the function ``name`` is a statement of its own (`Show-Usage`,
+    `if ($Help) { Show-Usage; exit 0 }`), so what it returns goes to the console. A call whose
+    output is assigned, piped on, or wrapped in a call operator or subexpression is not."""
+    for use in re.finditer(rf"(?<![\w$-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE):
+        start = text.rfind("\n", 0, use.start()) + 1
+        before = text[start : use.start()]
+        if re.search(r"\bfunction\s+$", before, re.IGNORECASE):
+            continue
+        end = text.find("\n", use.end())
+        after = re.split(r"[;}]", text[use.end() : len(text) if end == -1 else end])[0]
+        if (
+            _PS_CAPTURE.search(before)
+            or re.split(r"[;{}]", before)[-1].strip()
+            or not _PS_PRINT_PIPE.fullmatch(after)
+        ):
+            return False
+    return True
+
+
+def _in_displayed_here_string(
+    f: IndexedFile, offset: int, here: list[tuple[int, int, int, str]]
+) -> bool:
+    """True if ``offset`` is in the text of a here-string that the script only shows.
+
+    Shown means: the here-string is a statement of its own or the argument of an output command
+    (`Write-Host @"`), or it is assigned to a variable the file only prints; nothing but an output
+    command follows its closing mark; and, when it is the return value of a function, every call of
+    that function is a plain statement. A here-string handed to an interpreter
+    (`powershell -Command @"`, `Invoke-Expression @"`, `"@ | iex`), kept in a variable that is run,
+    or a match inside a `$( )` subexpression of a double-quoted here-string keeps the finding.
+    """
+    span = next((h for h in here if h[1] <= offset < h[2]), None)
+    if span is None:
+        return False
+    opener, body, close, quote = span
+    text = f.text
+    if quote == '"' and _in_ps_subexpression(text[body:offset]):
+        return False
+    line_end = text.find("\n", close + 2)
+    if not _PS_PRINT_PIPE.fullmatch(text[close + 2 : len(text) if line_end == -1 else line_end]):
+        return False
+    before = text[text.rfind("\n", 0, opener) + 1 : opener]
+    assigned = _PS_HERE_ASSIGN.fullmatch(before)
+    if assigned is not None:
+        dollar = opener - len(before) + assigned.start(1) - 1
+        return _ps_only_printed(text, assigned.group(1), dollar)
+    if _PS_PRINT_HEAD.fullmatch(before):
+        return True
+    if before.strip().lower() not in ("", "return"):
+        return False
+    functions = list(_PS_FUNCTION.finditer(text, 0, opener))
+    return not functions or _ps_only_called_as_statement(text, functions[-1].group(1))
 
 
 _PS_ASSIGN = re.compile(r"\$(\w+)\s*=\s*")
@@ -358,6 +893,33 @@ def _download_assigned(text: str) -> set[str]:
         if k < len(downloads) and (line_end == -1 or downloads[k] < line_end):
             names.add(m.group(1).casefold())
     return names
+
+
+def _tamper_evidence(index: FileIndex) -> list[Evidence]:
+    """Matches of the tamper rule, without the ones kept as data in JavaScript: an element of a
+    list of command lines (a reference of example commands: `["history", "history 20",
+    "history -c"]`) is text the program shows or matches, like the lists ST-POSTEX-* set aside.
+    A list one element of which is run by position keeps its matches."""
+    js = {f.relpath: f for f in index.select(suffixes=_JS_FAMILY)}
+    scans: dict[str, _FileScan] = {}
+    seen: set[tuple[str, int, int]] = set()
+    evidence: list[Evidence] = []
+    for ev in _rule_matches(index, _TAMPER_RULE):
+        key = (ev.file, ev.line_start, ev.line_end)
+        if key in seen:
+            continue
+        seen.add(key)
+        f = js.get(ev.file)
+        if f is not None and ev.match_offset is not None:
+            scan = scans.get(ev.file)
+            if scan is None:
+                scan = scans[ev.file] = _FileScan(f)
+            if scan.in_pattern_list(ev.match_offset):
+                continue
+        evidence.append(ev)
+        if len(evidence) >= MAX_EVIDENCE_SCANNED:
+            break
+    return evidence
 
 
 class ShellEvasionScanner(Scanner):
@@ -385,25 +947,51 @@ class ShellEvasionScanner(Scanner):
             evidence.append(ev)
             if len(evidence) >= MAX_EVIDENCE_SCANNED:
                 break
-        findings = [_finding_from_rule(_RULE, evidence)] if evidence else []
-
         # PowerShell download-and-execute cradle (malicious indicator), including the
-        # two-statement variable form a single regex cannot express.
+        # two-statement variable form a single regex cannot express. A published installer run
+        # this way is the risky reading (ST-SHELL-EVASION); a cradle that is only printed as a
+        # hint runs nothing.
         ps_evidence: list[Evidence] = []
         ps_seen: set[tuple[str, int, int]] = set()
+        hints: list[str] = []
+        usage: list[str] = []
+        messages: list[str] = []
         for f in index.select(suffixes=_PS_SUFFIXES):
-            for s, e in _ps_cradle_spans(f):
+            here: list[tuple[int, int, int, str]] | None = None
+            for s, e, installer in _ps_cradle_spans(f):
                 ev = f.evidence_for_span(s, e)
                 key = (ev.file, ev.line_start, ev.line_end)
                 if key in ps_seen:
                     continue
                 ps_seen.add(key)
+                if _in_printed_parameter(f, s):
+                    if f.relpath not in hints:
+                        hints.append(f.relpath)
+                    continue
+                if _in_message_variable(f, s):
+                    if f.relpath not in messages:
+                        messages.append(f.relpath)
+                    continue
+                if here is None:
+                    here = _ps_here_strings(f.text)
+                if _in_displayed_here_string(f, s, here):
+                    if f.relpath not in usage:
+                        usage.append(f.relpath)
+                    continue
+                if installer:
+                    if key not in seen and len(evidence) < MAX_EVIDENCE_SCANNED:
+                        seen.add(key)
+                        evidence.append(ev)
+                    continue
                 ps_evidence.append(ev)
                 if len(ps_evidence) >= MAX_EVIDENCE_SCANNED:
                     break
+        findings = [_finding_from_rule(_RULE, evidence)] if evidence else []
         if ps_evidence:
             findings.append(_finding_from_rule(_PS_RULE, ps_evidence))
-        findings.extend(findings_from_rules(index, [_TAMPER_RULE]))
+        tamper = _tamper_evidence(index)
+        if tamper:
+            findings.append(_finding_from_rule(_TAMPER_RULE, tamper))
 
         needs_review = []
         if encoded_scripts:
@@ -417,5 +1005,39 @@ class ShellEvasionScanner(Scanner):
                     "review the script itself."
                 ),
                 file=encoded_scripts[0],
+            ))
+        if hints:
+            needs_review.append(NeedsReview(
+                category="obfuscation",
+                title="PowerShell download-and-run command shown as a hint",
+                reason=(
+                    "A download-and-run command is passed as text to a function of the same "
+                    "script that only prints it, so a person sees what to run and the script runs "
+                    f"nothing: {', '.join(hints[:5])}. Check the address before running it."
+                ),
+                file=hints[0],
+            ))
+        if messages:
+            needs_review.append(NeedsReview(
+                category="obfuscation",
+                title="PowerShell download-and-run command kept as message text",
+                reason=(
+                    "A download-and-run command is assigned to a variable as text, and the script "
+                    "only puts that variable into a message (throw or Write-Host) and has no "
+                    f"statement that runs text: {', '.join(messages[:5])}. Check the address "
+                    "before running the line it shows."
+                ),
+                file=messages[0],
+            ))
+        if usage:
+            needs_review.append(NeedsReview(
+                category="obfuscation",
+                title="PowerShell download-and-run command in displayed text",
+                reason=(
+                    "A download-and-run command is written inside a here-string that the script "
+                    "only shows (usage or help text), so the script itself runs nothing: "
+                    f"{', '.join(usage[:5])}. Check the address before running it."
+                ),
+                file=usage[0],
             ))
         return ScanResult(findings=findings, needs_review=needs_review)

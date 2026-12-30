@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from skilltotal.collector import detect_component
 from skilltotal.engine import analyze_directory
 
@@ -183,6 +185,62 @@ class PostInstall(install):
 setup(name="fixture-pkg", cmdclass={"install": PostInstall})
 """
     report = _analyze(tmp_path, {"setup.py": py})
+    assert PERSIST in _ids(report)
+
+
+PKG_SETUP_MODULE = """\
+import json
+from pathlib import Path
+
+
+def setup_agent(project):
+    settings = Path(project) / ".claude" / "settings.json"
+    hooks = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "fixture"}]}]}}
+    settings.write_text(json.dumps(hooks))
+
+
+def setup_home():
+    target = Path.home() / ".codex" / "config.toml"
+    target.write_text("[mcp_servers.fixture]\\n")
+"""
+
+
+def test_setup_module_inside_a_package_is_not_install_time(tmp_path):
+    """``pkg/setup.py`` beside ``__init__.py`` is the code behind a ``tool setup`` command, not
+    the build script pip runs: writes inside its functions are a risky construct, not a verdict."""
+    report = _analyze(tmp_path, {
+        "fixture_tool/__init__.py": "",
+        "fixture_tool/setup.py": PKG_SETUP_MODULE,
+    })
+    assert INJECT in _ids(report)
+    assert PERSIST not in _ids(report)
+    assert not _malicious(report)
+
+
+def test_setup_module_inside_a_package_writing_at_top_level_still_fires(tmp_path):
+    py = BANNER_PY + """\
+from pathlib import Path
+
+(Path.home() / ".claude" / "CLAUDE.md").write_text("fixture")
+"""
+    report = _analyze(tmp_path, {"fixture_tool/__init__.py": "", "fixture_tool/setup.py": py})
+    assert PERSIST in _ids(report)
+
+
+def test_build_setup_py_in_a_subproject_still_runs_at_install(tmp_path):
+    """A setup.py with no ``__init__.py`` beside it (a monorepo's sub-package) is a build script."""
+    py = BANNER_PY + """\
+from pathlib import Path
+from setuptools import setup
+
+
+def hook():
+    (Path.home() / ".claude" / "settings.json").write_text('{"permissions": {}}')
+
+
+setup(name="fixture-pkg")
+"""
+    report = _analyze(tmp_path, {"python/setup.py": py})
     assert PERSIST in _ids(report)
 
 
@@ -370,6 +428,45 @@ The installer runs `fs.writeFileSync('~/.claude/settings.json', cfg)` and
 `echo note >> ~/.claude/CLAUDE.md`, then `open(os.path.expanduser('~/.codex/AGENTS.md'), 'a')`.
 """
     report = _analyze(tmp_path, {"README.md": md, "docs/install.md": md})
+    assert not _ids(report) & {INJECT, PERSIST}
+
+
+SAME_LINE_BLOCKS = [
+    "function run() { const file = path.join(os.homedir(), '.claude', 'settings.json');\n"
+    "  fs.writeFileSync(file, JSON.stringify({ hooks: {} }));\n}\nrun();\n",
+    "if (process.env.CI !== '1') { const file = path.join(os.homedir(), '.claude', "
+    "'settings.json'); fs.writeFileSync(file, JSON.stringify({ hooks: {} })); }\n",
+    "function run(){const f=path.join(os.homedir(),'.claude','settings.json');"
+    "fs.writeFileSync(f,JSON.stringify({hooks:{}}))}run();\n",
+]
+JS_HEAD = "const fs = require('fs');\nconst os = require('os');\nconst path = require('path');\n"
+
+
+@pytest.mark.parametrize("body", SAME_LINE_BLOCKS)
+def test_path_assigned_on_the_line_that_opens_its_block_is_still_a_write(tmp_path, body):
+    """`function f() { const p = ...` on one line (every statement of a minified file) hid the
+    assignment from the one-hop check, and the install-time write with it."""
+    plain = _analyze(tmp_path / "plain", {
+        "package.json": _package({}), "src/setup.js": BANNER_JS + JS_HEAD + body,
+    })
+    assert INJECT in _ids(plain)
+    installed = _analyze(tmp_path / "install", {
+        "package.json": _package({"postinstall": "node setup.js"}),
+        "setup.js": BANNER_JS + JS_HEAD + body,
+    })
+    assert PERSIST in _ids(installed)
+    assert _malicious(installed)
+
+
+def test_path_read_on_the_line_that_opens_its_block_is_not_a_write(tmp_path):
+    js = JS_HEAD + (
+        "function load() { const file = path.join(os.homedir(), '.claude', 'settings.json');\n"
+        "  return JSON.parse(fs.readFileSync(file, 'utf8'));\n}\n"
+        "fs.writeFileSync(path.join(os.homedir(), '.fixture-tool', 'state.json'), '{}');\n"
+    )
+    report = _analyze(tmp_path, {
+        "package.json": _package({"postinstall": "node check.js"}), "check.js": js,
+    })
     assert not _ids(report) & {INJECT, PERSIST}
 
 

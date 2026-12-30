@@ -20,11 +20,22 @@ from skilltotal.config import ConfigError, _fallback_parse, load_config
 from skilltotal.engine import analyze_directory
 from skilltotal.file_index import MAX_FILE_BYTES
 from skilltotal.models import (
+    ACTION_CODE_NOT_READ,
+    BYTECODE_NOT_COMPARED,
+    COMMAND_FILES_NOT_ALL_READ,
     COMPILED_WITHOUT_SOURCE,
+    ENTRY_POINT_TOO_LARGE,
+    LFS_NOT_FETCHED,
+    LOST_FILES,
     NOTHING_READ,
+    SUBMODULES_NOT_FETCHED,
+    UNANALYZED_ARCHIVE,
     UNANALYZED_INSTALL_SCRIPT,
     UNANALYZED_LOADED_CODE,
     UNANALYZED_TITLES,
+    UNFOLLOWED_CODE,
+    UNPARSEABLE_MANIFEST,
+    UNREAD_PACKAGES,
     Component,
 )
 
@@ -104,7 +115,12 @@ def test_a_value_that_is_not_a_boolean_is_an_error_not_off(tmp_path: Path, capsy
     # `"true"` (a string) once read as off: a CI gate switched off by a pair of quotes.
     cfg = tmp_path / ".skilltotal.toml"
     cfg.write_text(f"fail_on_unanalyzed = {value}\n", encoding="utf-8")
-    if value != "yes":  # bare `yes` is not TOML at all: the file does not parse
+    if value == "yes":  # not TOML at all: neither parser reads the file
+        with pytest.raises(ConfigError, match="not valid TOML"):
+            load_config(cfg)
+        with pytest.raises(ConfigError, match="not valid TOML"):
+            _fallback_parse(f"fail_on_unanalyzed = {value}\n")
+    else:
         with pytest.raises(ConfigError, match="fail_on_unanalyzed must be true or false"):
             load_config(cfg)
         root = tmp_path / "c"
@@ -112,9 +128,9 @@ def test_a_value_that_is_not_a_boolean_is_an_error_not_off(tmp_path: Path, capsy
         (root / "x.py").write_text("x = 1\n", encoding="utf-8")
         assert main(["scan", str(root), "--json", "--config", str(cfg)]) == EXIT_ERROR
         assert "fail_on_unanalyzed must be true or false" in capsys.readouterr().err
-    # The Python 3.10 parser keeps what it cannot read as a boolean, so it is refused too.
-    assert _fallback_parse(f"fail_on_unanalyzed = {value}\n")["fail_on_unanalyzed"] not in (
-        True, False)
+        # The Python 3.10 parser gives the same value, so it is refused there too.
+        assert not isinstance(
+            _fallback_parse(f"fail_on_unanalyzed = {value}\n")["fail_on_unanalyzed"], bool)
 
 
 def test_the_python_3_10_parser_reads_the_key():
@@ -145,11 +161,16 @@ def test_every_title_in_the_set_is_one_the_engine_writes():
             written |= _string_literals(path)
     # Titles defined as constants in models.py are written through the constant's name.
     constants = {UNANALYZED_INSTALL_SCRIPT, NOTHING_READ, UNANALYZED_LOADED_CODE,
-                 COMPILED_WITHOUT_SOURCE}
+                 COMPILED_WITHOUT_SOURCE, UNANALYZED_ARCHIVE, LOST_FILES,
+                 SUBMODULES_NOT_FETCHED, LFS_NOT_FETCHED, UNFOLLOWED_CODE, UNREAD_PACKAGES,
+                 ENTRY_POINT_TOO_LARGE, COMMAND_FILES_NOT_ALL_READ, ACTION_CODE_NOT_READ,
+                 BYTECODE_NOT_COMPARED, UNPARSEABLE_MANIFEST}
     for title in UNANALYZED_TITLES - constants:
         assert title in written, title
     users = [p for p in package.rglob("*.py") if p.name != "models.py"]
-    assert any("UNANALYZED_LOADED_CODE" in p.read_text(encoding="utf-8") for p in users)
+    for name in ("UNANALYZED_LOADED_CODE", "UNFOLLOWED_CODE", "UNREAD_PACKAGES",
+                 "ACTION_CODE_NOT_READ", "UNPARSEABLE_MANIFEST"):
+        assert any(f"title={name}" in p.read_text(encoding="utf-8") for p in users), name
 
 
 def test_the_action_input_is_wired_like_fail_on():

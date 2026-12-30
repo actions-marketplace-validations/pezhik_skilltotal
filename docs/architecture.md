@@ -47,9 +47,13 @@ Everything under `skilltotal/` is a pure library â€” no `print`, no `sys.exit` â
    read in place; a single file is copied into a temp dir; an archive (`.zip`, `.tar.gz`,
    `.tgz`, `.tar`, ...) is extracted into one (links, devices and path escapes are refused, sizes
    and entry counts are capped); a git URL is shallow-cloned; an `npm:` / `pypi:` spec is fetched
-   from the registry as the package archive and extracted. Temp dirs are removed when the
+   from the registry as the package archive and extracted; a `vscode:` / `openvsx:` extension is
+   resolved through its marketplace's API and its `.vsix` fetched from fixed hosts and extracted
+   the same way. Temp dirs are removed when the
    `SourceContext` closes. `Component` (name/type/version) is derived solely from files in the
-   component (`package.json`, `pyproject.toml`/`setup.py`, MCP manifests, `SKILL.md`).
+   component (`package.json`, `pyproject.toml`/`setup.py`, MCP manifests, `SKILL.md`), except
+   that a registry or marketplace source has the name and version the registry resolved; a
+   manifest that names others gets an unscored note (`release_claims.py`).
 2. **Index** (`file_index.py`): walk once, skipping VCS/dependency dirs and binaries; cache
    each file's text and precompute line-start offsets. `evidence_for_span()` maps any match
    offset to an exact `Evidence(file, line_start, line_end, snippet)`.
@@ -87,15 +91,21 @@ Everything under `skilltotal/` is a pure library â€” no `print`, no `sys.exit` â
 - **Static and deterministic.** No code from the analyzed component is executed; no LLM
   is consulted. Results are reproducible. Analysis of a local folder, archive or file is
   offline; fetching a remote source (a git clone, the GitHub API size pre-check, the npm or PyPI
-  registry, `--provenance` metadata, and the packages `inventory` and the plugin hook check) is
-  the only network use, and it happens in `collector.py` / `provenance.py`, before analysis.
+  registry, the package metadata the deprecated `--provenance` reads, and the packages `inventory`
+  and the hooks check) happens in
+  `collector.py` / `provenance.py`, before analysis. The only other network use is outside the
+  engine: `osv_lookup.py` asks OSV about the packages in the agent hook's lockfiles and, with
+  `--known-malware`, about installed components. `SKILLTOTAL_OSV=0` forbids both, and
+  `engine.analyze` never reaches this code.
 
 ## Extending
 
 Add a scanner by creating `skilltotal/scanners/<name>.py` with either a `PatternScanner`
 (declare `rules`) or a custom `Scanner` subclass, then register it in
 `skilltotal/scanners/__init__.py`. Declaring each rule's `capability` automatically wires it
-into capability extraction and `rules list`.
+into capability extraction and `rules list`. A scanner reads the file index only. One that must
+open files on disk instead (as `encrypted_archive` opens archives) sets
+`reads_outside_index = True`.
 
 ## Reuse as a library
 
@@ -107,6 +117,16 @@ into capability extraction and `rules list`.
   It does read its limits from the environment: the `SKILLTOTAL_MAX_*` sizes and
   `SKILLTOTAL_CLONE_TIMEOUT` when `collector.py` is imported, and `SKILLTOTAL_WORKERS` for
   parallel scans. Set them before importing the engine.
+- A caller that rescans the same components after small engine changes can pass
+  `scan_cache=ScanCache(folder)` (`skilltotal/scan_cache.py`) to `analyze` or
+  `analyze_directory`. A scanner whose code and input files are unchanged then replays its
+  stored result. Its key covers the scanner's own module, every engine module it imports, and
+  the indexed files, never the folder they sit in. A scanner that reads from disk outside the
+  index sets `reads_outside_index` and always scans. The report is the same either way, and
+  the calibration harness uses it under `--cache-dir`. `audit_every=N` also scans one index in
+  N in full and compares. Without `audit_salt`, the digest alone decides which indexes are
+  audited, so the same ones are picked on every run. A caller that runs again and again passes
+  a salt; the harness passes its engine digest.
 
 ## Evidence-context demotion
 
@@ -128,6 +148,10 @@ detection patterns. There are ten `_split_*` layers (`grep '^def _split_' skillt
   working tree or checkout is how the file is meant to be used).
 - `_split_build_output_evidence`: in a published package's build output, capability findings stay
   and risk claims are demoted, because bundling erases the paths the other layers rely on.
+  `ST-MCP-ANNOTATION-MISMATCH` stays scored there, outside minified files and vendored paths: a
+  tool's hint and its handler are the package's own code, and tsc keeps both. So does
+  `ST-AGENT-CONFIG-INJECT`. A malicious indicator in a file the manifest names as what runs
+  (`main`, `bin`, `exports`, a console script), or in a file such a file loads, stays a finding.
 - `_split_structured_data_evidence`: code-pattern and injection matches in JSON/YAML/TOML data
   files; MCP manifests and other agent-instruction surfaces are excluded.
 - `_split_example_evidence`: example, demo and benchmark scaffolding.

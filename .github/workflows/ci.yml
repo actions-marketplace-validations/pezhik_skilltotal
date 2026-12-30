@@ -23,14 +23,16 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install --require-hashes -r .github/requirements/ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
       - name: Lint
         run: ruff check .
       - name: Test
@@ -44,13 +46,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install --require-hashes -r .github/requirements/ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
       - name: Test
         # pytest-xdist, one worker per core: the suite runs about 2.5x faster, and the release
         # gate waits for this job.
@@ -59,29 +63,52 @@ jobs:
   journeys:
     # Customer journeys (tests/journeys) against the wheel a customer installs: built here,
     # installed with pipx as the README says, and driven as a pipeline, a developer machine and a
-    # security team drive it. Linux is where pipelines run, so it runs everything; Windows and macOS
-    # run the same journeys except the pre-commit one. The weekly run adds the live journeys, which
-    # scan pinned npm, PyPI and GitHub sources over the network.
+    # security team drive it. The README's other installs (venv and pip, uv, npx) get a first scan
+    # and a failing gate each (test_install_routes.py). Linux is where pipelines run, so it runs
+    # everything; Windows and macOS run the same journeys except the pre-commit one. The weekly run
+    # adds the live journeys, which scan pinned npm, PyPI and GitHub sources over the network.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Intel, not macos-latest (arm64): GitHub had none of those to give for hours (2026-12-22),
+        # and the engine is pure Python.
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Install the hash-pinned tools
+        run: python -m pip install --require-hashes -r .github/requirements/ci.txt
+      # For the npx journey. A Node of its own folder: the runner's can share one with pipx, which the
+      # npm package would prefer over the wheel built here.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Newest pip and pipx on the weekly run
+        # The one unpinned install, on purpose: a customer installs with whatever pip and pipx are
+        # current, so the weekly run meets a release of either that breaks the README's install.
+        if: github.event_name == 'schedule'
+        run: python -m pip install --upgrade pip pipx
       - name: Build the wheel and install it with pipx
+        # A runner image sets PIPX_HOME to a folder other accounts can write, and pipx 1.21+ refuses
+        # it: the job gets folders of its own.
         run: |
-          python -m pip install --upgrade pip
-          pip install build pytest pre-commit pipx
-          python -m build --wheel --outdir dist .
+          export PIPX_HOME="$RUNNER_TEMP/pipx" PIPX_BIN_DIR="$RUNNER_TEMP/pipx-bin"
+          (umask 077 && mkdir "$PIPX_HOME" "$PIPX_BIN_DIR")
+          python -m build --wheel --no-isolation --outdir dist .
           python -m pipx install "$(ls dist/*.whl)"
           echo "SKILLTOTAL_JOURNEY_CLI=$(python -m pipx environment --value PIPX_BIN_DIR)/skilltotal" >> "$GITHUB_ENV"
+          echo "SKILLTOTAL_JOURNEY_WHEEL=$(ls dist/*.whl)" >> "$GITHUB_ENV"
+      - name: Install uv
+        # After the pipx install above: pipx could use uv in place of pip when it finds one.
+        run: python -m pip install --require-hashes -r .github/requirements/uv.txt
       - name: Pre-commit journey on Linux
         if: runner.os == 'Linux'
         run: echo "SKILLTOTAL_JOURNEY_PRE_COMMIT=1" >> "$GITHUB_ENV"
@@ -100,14 +127,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install the engine
+        # The build tools only (setuptools for the editable install), not ci.txt: that file
+        # brings pipx, which the runner under test would prefer over this checkout.
         run: |
-          python -m pip install --upgrade pip
-          pip install -e .
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          python -m pip install --require-hashes --no-deps -r .github/requirements/build.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: Test the npm runner
@@ -134,13 +165,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install --require-hashes -r .github/requirements/ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
       - name: Static security scan (bandit)
         run: bandit -r skilltotal
 
@@ -151,6 +184,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Clean component passes the gate
         id: clean
@@ -219,8 +254,7 @@ jobs:
           echo "outcome=$OUTCOME level=$LEVEL"
           [ "$OUTCOME" = "failure" ] || { echo "::error::gate did not fail the step"; exit 1; }
           [ -n "$LEVEL" ] || { echo "::error::outputs were empty when the gate tripped"; exit 1; }
-          # This fixture is high risk without a malicious indicator; the test repository's release
-          # gate checks the `malicious` verdict on a sample that has one.
+          # The test repository's release gate checks the `malicious` verdict itself.
           case '${{ steps.risky.outputs.verdict }}' in high|critical|malicious) ;;
             *) echo "::error::expected a risky verdict, got '${{ steps.risky.outputs.verdict }}'"; exit 1 ;; esac
           [ -s risky.sarif ] || { echo "::error::no SARIF written for the risky component"; exit 1; }
@@ -278,6 +312,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0  # full history so secret scanning covers all commits
       - name: Secret scan (gitleaks)
         # Run the binary directly (not the action) so `detect` scans the whole history

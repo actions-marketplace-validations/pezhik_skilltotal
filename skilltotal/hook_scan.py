@@ -55,6 +55,7 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -420,7 +421,8 @@ class RunningScan:
 
     @classmethod
     def start(cls, source: str, job: dict | None = None,
-              deadline: float | None = None, *, mirror: bool = False) -> RunningScan:
+              deadline: float | None = None, *, mirror: bool = False,
+              skills: tuple[str, ...] = (), marketplace: bool = False) -> RunningScan:
         """Start checking ``source`` in a supervisor that outlives this process.
 
         The check gets a temp directory of its own, removed by whoever finishes last (see the
@@ -435,6 +437,9 @@ class RunningScan:
 
         The registry mirror settings and token reach the check only for a ``mirror`` check: any
         other package is read from the public registry, and nothing else gets the token.
+
+        ``skills`` and ``marketplace`` narrow the check to the part of a repository the install
+        takes (see ``selected_paths``).
         """
         root = tempfile.gettempdir()
         tmp = tempfile.mkdtemp(prefix=_CHECK_PREFIX, dir=root)
@@ -446,6 +451,10 @@ class RunningScan:
                     "secret": secret}
             if job is not None:
                 spec["job"] = job
+            if skills:
+                spec["skills"] = list(skills)
+            if marketplace:
+                spec["marketplace"] = True
             Path(tmp, "scan.json").write_text(json.dumps(spec), encoding="utf-8")
             # The supervisor gets this process's temp directory, where it finds the check's.
             env = {**os.environ, **_interpreter()[1], "TMPDIR": root, "TEMP": root, "TMP": root,
@@ -847,11 +856,33 @@ def scan_into(tmp: Path) -> int:
         except OSError:
             pass  # the hook then waits as it would have anyway; the scan goes on
 
+    names = spec.get("skills")
+    names = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
     try:
         with collect(source, on_size=report_size) as ctx:
             if not size_file.exists():
                 report_size(tree_size(ctx.root))
-            report = analyze_directory(ctx.root, ctx.component)
+            folders = None
+            if spec.get("marketplace"):
+                selected, folders = marketplace_paths(ctx.root)
+            else:
+                selected = selected_paths(ctx.root, names)
+            if selected is None:
+                result = analyze_directory(ctx.root, ctx.component).to_dict()
+            else:
+                # The selected paths, copied where they sit in the repository (so a finding names
+                # the file as the repository does), are all that is read.
+                with tempfile.TemporaryDirectory(dir=tmp) as staged:
+                    for path in selected:
+                        _copy_into(ctx.root, path, Path(staged))
+                    result = analyze_directory(Path(staged), ctx.component).to_dict()
+                result["selected"] = selected
+            if folders is not None:
+                result["plugin_folders"] = folders  # to name a malicious plugin
+            # Submodules are never fetched for a scan, so what they hold was not read.
+            tempdir = ctx._tempdir.name if ctx._tempdir is not None else None
+            result["submodules"] = submodules(ctx.root, checkout_top(ctx.root, tempdir),
+                                              selected)
     except SizeLimitError as exc:
         # Which limit refused it, so the hook can name the setting instead of "the scan failed".
         write_atomic(tmp / "limit", exc.variable)
@@ -862,8 +893,403 @@ def scan_into(tmp: Path) -> int:
         if category is not None:
             write_atomic(tmp / "why", category)
         raise
-    write_atomic(tmp / "report.json", json.dumps(report.to_dict()))
+    write_atomic(tmp / "report.json", json.dumps(result))
     return 0
+
+
+# --- The part of a repository an install takes ---------------------------------------------------
+
+# Where Claude Code reads a marketplace's catalogue.
+MARKETPLACE_CATALOGUE = ".claude-plugin/marketplace.json"
+# A skill name the hook narrows a check to (what `--skill` gave).
+_SKILL_SELECTOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}")
+_FRONTMATTER = re.compile(r"---\r?\n([\s\S]*?)\r?\n---\r?\n?[\s\S]*\Z")
+# The characters JavaScript's trim() removes.
+_JS_SPACE = ("\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+             "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+
+
+def selected_paths(root: Path, skills: list[str]) -> list[str] | None:
+    """The folders under ``root`` that ``npx skills add --skill`` copies, relative and with ``/``;
+    None for the whole repository.
+
+    The installer copies the folder of each named skill, the folder whose SKILL.md names it
+    (vercel-labs/skills: ``discoverSkills``, ``filterSkills``, ``copyDirectory``, read 2026-12-16),
+    wherever in the repository it is: its standard folders first, then any folder at all when a
+    name is not found there. So every folder whose SKILL.md gives one of the names, in any letter
+    case or with spaces and ``_`` read as ``-``, is taken, which holds whatever the installer
+    picks. Text in a skill pointing to files outside its folder (``../shared/x.sh``) does not
+    bring those files along; a link in the folder does, so a repository with any symbolic link or
+    junction is read whole. So is one with a name that matches no folder, or with a SKILL.md whose
+    name the hook cannot read exactly as the installer does (the selection would then be a guess).
+
+    pip, uv and uvx installing ``git+...#subdirectory=X`` are never narrowed: they build in a full
+    checkout, where setup.py can read any file of it.
+    """
+    if not skills or any(not _SKILL_SELECTOR.fullmatch(name) for name in skills):
+        return None
+    found: list[str] = []
+    matched: set[str] = set()
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d != ".git"]  # the checkout's own git data
+        here = Path(folder)
+        if any(_is_link(here / name) for name in (*dirs, *files)):
+            return None  # the installer follows links inside the repository
+        candidates = [f for f in files if f.lower() == "skill.md"]
+        if not candidates:
+            continue
+        if len(candidates) > 1:
+            return None  # which one the installer reads depends on how it sorts names
+        name = _skill_md_name(here / candidates[0])
+        if name is False:
+            return None  # a name that cannot be read exactly: the selection would be a guess
+        if name is None:
+            continue
+        hits = {s for s in skills if _same_skill(s, name)}
+        if not hits:
+            continue
+        relative = here.relative_to(root).as_posix()
+        if relative == ".":
+            return None  # the skill is the whole repository
+        found.append(relative)
+        matched |= hits
+    if not found or matched != set(skills):
+        return None
+    return _outermost(found)
+
+
+def _outermost(paths: list[str]) -> list[str]:
+    """The paths, less any inside another one (read with it), sorted."""
+    paths = sorted(set(paths))
+    return [p for p in paths if not any(p.startswith(f"{o}/") for o in paths if o != p)]
+
+
+def _same_skill(asked: str, name: str) -> bool:
+    """Whether ``--skill asked`` selects a skill named ``name``: the installer compares them in
+    lower case, then with runs of spaces and ``_`` read as ``-`` (``matchSkillName``). Both
+    comparisons count: the second applies when nothing matched the first, and the union holds
+    whichever the installer used."""
+    def key(text: str) -> str:
+        return re.sub(r"[\s_]+", "-", text.lower())
+
+    return asked.lower() == name.lower() or key(asked) == key(name)
+
+
+def _skill_md_name(path: Path) -> str | None | bool:
+    """The skill name a SKILL.md gives, as the skills installer reads it (``parseSkillMd``): the
+    front matter by the installer's own fast reader (``tryFastParseSimpleYaml``), the name and
+    description cleaned as its ``sanitizeMetadata`` cleans them. None when the installer skips the
+    file (no name or description); False when the hook cannot be sure what the installer reads:
+    a block the fast reader gives up on, which the installer then reads with a full YAML parser
+    this does not reproduce, or a name with terminal escapes or letters beyond ASCII."""
+    try:
+        text = path.read_bytes().decode("utf-8", "replace")
+    except OSError:
+        return False
+    match = _FRONTMATTER.match(text, _front_offset(text))
+    if not match:
+        return None
+    data = _fast_yaml(match.group(1))
+    if data is None:
+        return False
+    name, description = data.get("name"), data.get("description")
+    if not (isinstance(name, str) and name and isinstance(description, str) and description):
+        return None
+    if "\x1b" in name or "\x1b" in description:
+        return False
+    name, description = _sanitize(name), _sanitize(description)
+    if not (name and description):
+        return None
+    return name if name.isascii() else False
+
+
+def _sanitize(text: str) -> str:
+    """The installer's ``sanitizeMetadata`` for text with no terminal escape: control characters
+    but tab and newline dropped, line breaks read as one space, trimmed."""
+    kept = "".join(c for c in text
+                   if c in "\t\n" or not (ord(c) <= 0x1F or 0x7F <= ord(c) <= 0x9F))
+    return re.sub(r"[\r\n]+", " ", kept).strip(_JS_SPACE)
+
+
+_BAIL = object()
+_SIMPLE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*")
+_YAML_INDICATOR = re.compile(r"[-?:,\[\]{}#&*!|>'\"%@`]")
+_YAML_KEYWORD = re.compile(r"(?:true|false|null|~|yes|no|on|off)", re.IGNORECASE)
+_YAML_NUMBER = re.compile(r"[+-]?(?:\d|\.\d|0x|0o|\.inf|\.nan)", re.IGNORECASE)
+_UNSAFE_KEYS = frozenset({"__proto__", "constructor", "prototype"})
+
+
+def _fast_yaml(body: str) -> dict[str, Any] | None:
+    """The skills installer's ``tryFastParseSimpleYaml`` (``frontmatter-fast.ts``), step for
+    step: top-level keys with plain scalars and one level of nested keys; None where it gives up
+    and the installer reads the block with a full YAML parser instead."""
+    if "\t" in body:
+        return None
+    result: dict[str, Any] = {}
+    current: dict[str, Any] | None = None
+    current_has_keys = False
+    current_indent = -1
+    for line in re.split(r"\r?\n", body):
+        if len(line) > 8192 or any(c in line for c in "\r\u0085\u2028\u2029"):
+            return None
+        if line.strip(_JS_SPACE) == "":
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line[indent:]
+        if content[0] == "#":
+            return None
+        if indent == 0:
+            if current is not None and not current_has_keys:
+                return None
+            current, current_has_keys, current_indent = None, False, -1
+            parsed = _simple_key_value(content)
+            if parsed is None:
+                return None
+            key, raw = parsed
+            if key in _UNSAFE_KEYS or key in result:
+                return None
+            if raw is None or raw.strip(_JS_SPACE) == "":
+                current = {}
+                result[key] = current
+            else:
+                value = _simple_scalar(raw)
+                if value is _BAIL:
+                    return None
+                result[key] = value
+        else:
+            if current is None:
+                return None  # a continued value (`name: code` then `  review`) gives up here
+            if current_indent == -1:
+                current_indent = indent
+            elif indent != current_indent:
+                return None
+            parsed = _simple_key_value(content)
+            if parsed is None or parsed[1] is None:
+                return None
+            key, raw = parsed
+            if key in _UNSAFE_KEYS or key in current:
+                return None
+            value = _simple_scalar(raw)
+            if value is _BAIL:
+                return None
+            current[key] = value
+            current_has_keys = True
+    if current is not None and not current_has_keys:
+        return None
+    return result
+
+
+def _simple_key_value(content: str) -> tuple[str, str | None] | None:
+    """``parseSimpleKeyValue``: ``key: value`` (value None after a bare ``key:``)."""
+    colon = content.find(":")
+    if colon <= 0:
+        return None
+    key = content[:colon]
+    if not _SIMPLE_KEY.fullmatch(key):
+        return None
+    after = colon + 1
+    if after == len(content):
+        return key, None
+    if content[after] != " ":
+        return None
+    start = after + 1
+    while start < len(content) and content[start] == " ":
+        start += 1
+    return key, content[start:]
+
+
+def _simple_scalar(raw: str) -> Any:
+    """``parseSimpleScalar``: a quoted or plain scalar, ``true``/``false``; _BAIL otherwise."""
+    value = raw.rstrip(_JS_SPACE)
+    if not value:
+        return _BAIL
+    first = value[0]
+    if first in "\"'":
+        if len(value) < 2 or value[-1] != first:
+            return _BAIL
+        inner = value[1:-1]
+        if first in inner or (first == '"' and "\\" in inner):
+            return _BAIL
+        return inner
+    if (_YAML_INDICATOR.match(value) or ": " in value or " #" in value or value.endswith(":")
+            or value in ("---", "...")):
+        return _BAIL
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    if _YAML_KEYWORD.fullmatch(value) or _YAML_NUMBER.match(value):
+        return _BAIL
+    return value
+
+
+def _front_offset(text: str) -> int:
+    """Where the installer looks for the front matter: past a byte order mark, blank lines and
+    HTML comments, at the start of a line (``frontmatterOffset``)."""
+    i = 1 if text.startswith("\ufeff") else 0
+    while i < len(text):
+        if text[i] in " \t\r\n":
+            i += 1
+        elif text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            if end == -1:
+                return 0
+            i = end + 3
+        else:
+            break
+    return i if i == 0 or text[i - 1] in "\n\ufeff" else 0
+
+
+def marketplace_paths(root: Path) -> tuple[list[str] | None, dict[str, list[str]]]:
+    """What ``claude plugin marketplace add`` makes installable from the repository at ``root``:
+    the paths to check, relative and with ``/``, and the folders of each plugin by its name (to
+    name a malicious one).
+
+    The paths are its catalogue and the folder of every plugin the catalogue lists by a relative
+    path in the repository; a plugin from a plain npm package name is checked when it is
+    installed. None for the whole repository, as before: no plain catalogue file, a plugin that
+    is the repository itself (``./``), a path that cannot be read, a link, or any source given as
+    a repository, a URL, a subfolder of a repository, an archive or anything else (it could name
+    this very repository in a form the hook cannot tell apart).
+    """
+    from skilltotal.plugin_sources import _MAX_FILE, _load, _relative
+
+    catalogue = root / MARKETPLACE_CATALOGUE
+    try:
+        plain = (stat.S_ISREG(os.lstat(catalogue).st_mode) and not _is_link(catalogue.parent)
+                 and catalogue.stat().st_size <= _MAX_FILE)
+    except OSError:
+        return None, {}
+    data = _load(catalogue) if plain else None
+    entries = data.get("plugins") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(entries, list):
+        return None, {}
+    base = root.resolve()
+    paths: list[str] | None = [MARKETPLACE_CATALOGUE]
+    plugins: dict[str, list[str]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            paths = None
+            continue
+        name = entry.get("name")
+        name = name if isinstance(name, str) else ""
+        source = entry.get("source")
+        if _plain_npm(source):
+            continue
+        found = _relative(name, source, root, data) if isinstance(source, str) else []
+        folder = Path(found[0].source).resolve() if found and found[0].source else None
+        if folder is None or folder == base or _has_link(folder):
+            paths = None  # what installs cannot be told apart from the rest
+            continue
+        relative = folder.relative_to(base).as_posix()
+        plugins.setdefault(name, []).append(relative)
+        if paths is not None:
+            paths.append(relative)
+    return (None if paths is None else [paths[0], *_outermost(paths[1:])]), plugins
+
+
+def _plain_npm(source: object) -> bool:
+    """A catalogue source that is an npm package by a plain name, from the public registry."""
+    from skilltotal.agent_hook import _NPM_NAME
+
+    if not isinstance(source, dict) or source.get("source") != "npm" or "registry" in source:
+        return False
+    package = source.get("package")
+    if not isinstance(package, str):
+        return False
+    name = package[:package.rfind("@")] if package.rfind("@") > 0 else package
+    return bool(_NPM_NAME.fullmatch(name))
+
+
+def _has_link(folder: Path) -> bool:
+    """Whether anything under ``folder`` is a symbolic link or junction."""
+    for here, dirs, files in os.walk(folder):
+        if any(_is_link(Path(here) / name) for name in (*dirs, *files)):
+            return True
+    return False
+
+
+_GITMODULES_KEY = re.compile(r"([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*)")
+
+
+def submodules(root: Path, top: Path, selected: list[str] | None) -> list[str]:
+    """The URLs of the git submodules inside what is installed from the checkout at ``top``
+    (``root``, or the ``selected`` paths under it); "" for one, or a ``.gitmodules``, that
+    cannot be read plainly. The scan never fetches a submodule, so its folder was not read; the
+    skills installer fetches those on the repository's own host."""
+    try:
+        text = (top / ".gitmodules").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return [""]
+    if any((ord(c) < 0x20 and c not in "\t\r\n") or 0x7F <= ord(c) <= 0x9F for c in text):
+        return [""]  # a control character git may read its own way
+    modules: list[dict[str, str]] = []
+    for raw in text.split("\n"):
+        line = raw.removesuffix("\r").strip()
+        if not line or line[0] in "#;":
+            continue
+        if re.fullmatch(r'\[submodule\s+"[^"\\]*"\]', line):
+            modules.append({})
+            continue
+        pair = _GITMODULES_KEY.fullmatch(line)
+        if not modules or not pair or "\\" in pair.group(2):
+            return [""]  # an include, a continued line, an escape: not read plainly
+        key, value = pair.group(1).lower(), pair.group(2).strip()
+        if key == "path" and any(c in value for c in '";#'):
+            return [""]  # quoting or a comment git reads its own way: where it is is not known
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        modules[-1][key] = value
+    try:
+        inside = root.resolve().relative_to(top.resolve()).as_posix()
+    except (OSError, ValueError):
+        return [""]
+    scope = [inside] if selected is None else [
+        p if inside == "." else f"{inside}/{p}" for p in selected]
+    urls: list[str] = []
+    for module in modules:
+        path = module.get("path", "").strip("/")
+        if not path:
+            urls.append("")
+            continue
+        if any(s == "." or path == s or path.startswith(f"{s}/") or s.startswith(f"{path}/")
+               for s in scope):
+            urls.append(module.get("url", ""))
+    return list(dict.fromkeys(urls))
+
+
+def checkout_top(root: Path, tempdir: str | None) -> Path:
+    """The top of the git checkout ``root`` is in: the collector clones into ``<temp>/repo``."""
+    if tempdir:
+        top = Path(tempdir) / "repo"
+        try:
+            root.resolve().relative_to(top.resolve())
+            return top
+        except (OSError, ValueError):
+            pass
+    return root
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or on Windows a junction (any reparse point)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _copy_into(root: Path, relative: str, staged: Path) -> None:
+    """Copy ``root/relative`` (a folder or a file, with no links in it) to the same place under
+    ``staged``."""
+    source, target = root / relative, staged / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
+    else:
+        shutil.copy2(source, target)
 
 
 # Folders an index never opens, so they are no part of the work ahead.

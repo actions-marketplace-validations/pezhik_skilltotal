@@ -10,7 +10,9 @@ counts only where it can be tied to ``child_process``:
 * ``child_process.exec(...)`` spelled out, anywhere;
 * in a file that imports ``child_process``, a bare ``exec(...)`` / ``spawn(...)`` (the destructured
   import) or a call through the alias that file bound (``const cp = require("child_process")`` then
-  ``cp.exec(...)``).
+  ``cp.exec(...)``);
+* the forms tsc, esbuild and Babel compile those to (``child_process_1.default.exec(...)``,
+  ``(0, child_process_1.exec)(...)``), read through ``IndexedFile.interop_view``.
 
 Importing ``child_process`` or a process-spawning library is itself evidence, and ``Bun.spawn`` is
 matched explicitly; the member-call exclusion above would otherwise have dropped it.
@@ -19,9 +21,11 @@ matched explicitly; the member-call exclusion above would otherwise have dropped
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from skilltotal.file_index import FileIndex, IndexedFile
 from skilltotal.models import Capability, Evidence, Severity, ThreatClass
+from skilltotal.name_patterns import any_of
 from skilltotal.scanners.base import (
     MAX_EVIDENCE_SCANNED,
     RuleSpec,
@@ -30,7 +34,9 @@ from skilltotal.scanners.base import (
     _finding_from_rule,
     alternation,
 )
+from skilltotal.scanners.node_fetch_exec import fetched_text_sinks
 from skilltotal.scanners.shell_script import REMOTE_EXEC
+from skilltotal.text_normalize import original_span
 
 NODE_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 
@@ -80,15 +86,56 @@ def _aliases(text: str) -> list[str]:
     return sorted({name for m in _ALIASES.finditer(text) for name in m.groups() if name})
 
 
-def _call_prefixes(f: IndexedFile) -> list[str]:
-    """Where an exec/spawn call counts in this file (regex prefixes before the call name)."""
+def _call_prefixes(f: IndexedFile, text: str | None = None) -> list[str]:
+    """Where an exec/spawn call counts in this file (regex prefixes before the call name).
+    ``text`` is the view of the file to read the imports from (default: the file as written)."""
+    text = f.text if text is None else text
     prefixes = [r"child_process\."]
-    if _IMPORTS_CP.search(f.text):
+    if _IMPORTS_CP.search(text):
         prefixes.append(_BARE)
-        aliases = _aliases(f.text)
+        aliases = _aliases(text)
         if aliases:
-            prefixes.append(_BARE + "(?:" + "|".join(re.escape(a) for a in aliases) + r")\.")
+            prefixes.append(_BARE + "(?:" + any_of(aliases) + r")\.")
     return prefixes
+
+
+def _calls(f: IndexedFile, text: str, names: str) -> str:
+    """The call heads of ``names`` (an alternation of child_process functions) in this file, up to
+    the opening bracket: after one of ``_call_prefixes``, or as a quoted member of the module's
+    alias (`cp["exec"](`, which is how `cp["ex" + "ec"](` reads once its literals are joined)."""
+    prefixes = "|".join(f"(?:{p})" for p in _call_prefixes(f, text))
+    heads = rf"(?:{prefixes}){names}"
+    aliases = _aliases(text) if _IMPORTS_CP.search(text) else []
+    if aliases:
+        receivers = any_of([*aliases, "child_process"])
+        heads += rf"|{_BARE}(?:{receivers})\s*\[\s*['\"`]{names}['\"`]\s*\]"
+    return heads
+
+
+_QUOTED_MEMBER = re.compile(
+    r"\[\s*['\"`](?:exec|execSync|spawn|spawnSync|execFile|execFileSync)['\"`]\s*\]"
+)
+# The names a file gives child_process.exec / execSync: a renamed destructuring or import, the
+# member read off the require, and the promisified function.
+_EXEC_RENAMES = re.compile(
+    rf"\bexec(?:Sync)?\s*:\s*({_IDENT})(?=[^{{}}]{{0,300}}\}}\s*=\s*require\(\s*{_CP}\s*\))"
+    rf"|\bexec(?:Sync)?\s+as\s+({_IDENT})(?=[^{{}}]{{0,300}}\}}\s*from\s*{_CP})"
+    rf"|(?:const|let|var)\s+({_IDENT})\s*=\s*require\(\s*{_CP}\s*\)\s*\.\s*exec(?:Sync)?\b"
+    rf"|(?:const|let|var)\s+({_IDENT})\s*=\s*(?:util\s*\.\s*)?promisify\(\s*"
+    rf"(?:{_IDENT}\s*\.\s*)?exec\s*\)"
+)
+
+
+def _command_sink_heads(f: IndexedFile, text: str) -> str | None:
+    """The calls of ``f`` whose first argument a shell runs as a command line (exec / execSync,
+    under whatever name the file gives them), for node_fetch_exec.fetched_text_sinks."""
+    if not _IMPORTS_CP.search(text) and "child_process." not in text:
+        return None
+    heads = _calls(f, text, r"(?:execSync|exec)")
+    renamed = sorted({n for m in _EXEC_RENAMES.finditer(text) for n in m.groups() if n})
+    if renamed:
+        heads += rf"|{_BARE}(?:" + any_of(renamed) + ")"
+    return heads
 
 
 def exec_call_pattern(f: IndexedFile) -> re.Pattern[str]:
@@ -153,8 +200,9 @@ PIPE_EXEC_RULE = RuleSpec(
     description=(
         "A child_process call (exec / execSync, or spawn of `sh -c`) is given a command that "
         "downloads code and pipes it into a shell or interpreter, e.g. "
-        "`execSync(\"curl ... | bash\")`. The component runs whatever the host serves at that "
-        "moment, which no review of the component can see."
+        "`execSync(\"curl ... | bash\")`; or exec / execSync is given, as its command, the text "
+        "of a response the same file fetched (fetch, http(s).get, axios, got). The component runs "
+        "whatever the host serves at that moment, which no review of the component can see."
     ),
     recommendation=(
         "Ship the code instead, or download a pinned artifact, verify its checksum, and run that "
@@ -166,39 +214,110 @@ PIPE_EXEC_RULE = RuleSpec(
     suffixes=NODE_SUFFIXES,
 )
 
+PIPE_EXEC_SPLIT_RULE = RuleSpec(
+    id="ST-SHELL-PIPE-EXEC-SPLIT-NODE",
+    category=CATEGORY,
+    severity=Severity.HIGH,
+    title="Pipe-to-shell command written in `+`-joined pieces (Node.js)",
+    description=(
+        "A child_process call is given a command that downloads code and pipes it into a shell, "
+        "but the command is a string of `+`-joined fragments (`'cur' + 'l ... | ba' + 'sh'`): "
+        "no single string in the file spells the download program or the shell, so a plain text "
+        "search for them finds nothing. The same file as one string would be ordinary "
+        "pipe-to-shell; writing it in pieces has no purpose other than hiding it."
+    ),
+    recommendation=(
+        "Do not run this component. Join the fragments to read the command, and treat the "
+        "host it downloads from as untrusted."
+    ),
+    capability=None,  # shell capability already covered by ST-SHELL-NODE
+    threat_class=ThreatClass.MALICIOUS_INDICATOR,
+    code_context="comments",
+    suffixes=NODE_SUFFIXES,
+)
+
 # The calls whose string arguments a shell receives: exec/execSync take a command line, and
 # spawn/execFile run one when the program is a shell given `-c` (or when `shell: true` is set).
 _PIPE_CALLS = r"(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)"
+# Two string literals joined with `+`: a command can be written in pieces (`'cur' + 'l ...'`).
+_SPLICE = re.compile(r"""["'`]\s{0,3}\+\s{0,3}["'`]""")
 # How far into a call its arguments are read.
 _ARGS_REACH = 4000
 
 
 class ShellExecScanner(Scanner):
     name = "shell_exec"
-    rules = [SHELL_RULE, CMDI_RULE, PIPE_EXEC_RULE]
+    rules = [SHELL_RULE, CMDI_RULE, PIPE_EXEC_RULE, PIPE_EXEC_SPLIT_RULE]
 
     def scan(self, index: FileIndex) -> ScanResult:
         shell: list[Evidence] = []
         cmdi: list[Evidence] = []
         pipe: list[Evidence] = []
+        split: list[Evidence] = []
         seen_shell: set[tuple[str, int, int]] = set()
         seen_cmdi: set[tuple[str, int, int]] = set()
         for f in index.select(suffixes=NODE_SUFFIXES):
-            prefixes = "|".join(f"(?:{p})" for p in _call_prefixes(f))
-            calls = re.compile(rf"(?:{prefixes}){_CALLS}\s*\(", re.MULTILINE)
-            injections = re.compile(
-                "|".join(rf"(?:(?:{prefixes})exec(?:Sync)?\s*\({t})" for t in _INJECTION_TAILS),
-                re.MULTILINE,
+            # The compiled-call view, then the source with its character escapes written out (an
+            # escaped letter in `exec` or in the "child_process" module name): JavaScript
+            # resolves them before it runs anything.
+            views: list[tuple[str, Sequence[int] | None]] = [(f.interop_view(), None)]
+            plain = f.js_unescaped_or_none()
+            if plain is not None:
+                views.append(plain)
+            # And with spliced string literals joined: `require("child_" + "process")`,
+            # `cp["ex" + "ec"](...)`. Only a file that writes the module's name or a function's
+            # name in pieces has more to show there than the views above.
+            joined = f.concat_folded_or_none()
+            if joined is not None and "child_process" in joined[0] and (
+                joined[0].count("child_process") != f.text.count("child_process")
+                or (_QUOTED_MEMBER.search(joined[0]) and not _QUOTED_MEMBER.search(f.text))
+            ):
+                views.append(joined)
+            names_module = "child_process" in f.text or (
+                joined is not None and "child_process" in joined[0]
             )
-            _collect(f, (_ANYWHERE, calls), shell, seen_shell)
-            _collect(f, (injections,), cmdi, seen_cmdi)
-            if len(pipe) < MAX_EVIDENCE_SCANNED and ("curl" in f.text or "wget" in f.text):
-                pipe_calls = re.compile(rf"(?:{prefixes}){_PIPE_CALLS}\s*\(", re.MULTILINE)
-                for m in pipe_calls.finditer(f.text):
-                    end = _call_end(f.text, m.end())
-                    command = " ".join(_string_literals(f.text, m.end(), end))
-                    if REMOTE_EXEC.search(command):
-                        pipe.append(f.evidence_for_span(m.start(), end))
+            pipe_lines: set[int] = set()
+            for text, origin in views:
+                calls = re.compile(rf"(?:{_calls(f, text, _CALLS)})\s*\(", re.MULTILINE)
+                exec_heads = _calls(f, text, r"exec(?:Sync)?")
+                injections = re.compile(
+                    "|".join(rf"(?:(?:{exec_heads})\s*\({t})" for t in _INJECTION_TAILS),
+                    re.MULTILINE,
+                )
+                _collect(f, text, (_ANYWHERE, calls), shell, seen_shell, origin)
+                _collect(f, text, (injections,), cmdi, seen_cmdi, origin)
+                if len(pipe) < MAX_EVIDENCE_SCANNED and (
+                    "curl" in text or "wget" in text or _SPLICE.search(text) is not None
+                ):
+                    pipe_calls = re.compile(
+                        rf"(?:{_calls(f, text, _PIPE_CALLS)})\s*\(", re.MULTILINE
+                    )
+                    for m in pipe_calls.finditer(text):
+                        end = _call_end(text, m.end())
+                        command = " ".join(_string_literals(text, m.end(), end))
+                        if not REMOTE_EXEC.search(command):
+                            continue
+                        ev = f.evidence_for_span(*_span(origin, m.start(), end))
+                        # A command that reads as download-and-run only once its `+` pieces are
+                        # joined: no string in the file holds `curl` or `bash` whole.
+                        if not REMOTE_EXEC.search(
+                            " ".join(_string_literals(text, m.end(), end, splice=False))
+                        ):
+                            split.append(ev)
+                        if origin is None or ev.line_start not in pipe_lines:
+                            pipe.append(ev)
+                        pipe_lines.add(ev.line_start)
+            # The same download-and-run with the download done by the file itself: the text of a
+            # response it fetched is the command.
+            if names_module and len(pipe) < MAX_EVIDENCE_SCANNED:
+                for request, sink in fetched_text_sinks(
+                    f, _command_sink_heads, whole_argument=True
+                ):
+                    for span in (request, sink):
+                        ev = f.evidence_for_span(*span)
+                        if ev.line_start not in pipe_lines:
+                            pipe.append(ev)
+                        pipe_lines.add(ev.line_start)
         findings = []
         if shell:
             findings.append(_finding_from_rule(SHELL_RULE, shell))
@@ -206,6 +325,8 @@ class ShellExecScanner(Scanner):
             findings.append(_finding_from_rule(CMDI_RULE, cmdi))
         if pipe:
             findings.append(_finding_from_rule(PIPE_EXEC_RULE, pipe[:MAX_EVIDENCE_SCANNED]))
+        if split:
+            findings.append(_finding_from_rule(PIPE_EXEC_SPLIT_RULE, split[:MAX_EVIDENCE_SCANNED]))
         return ScanResult(findings=findings)
 
 
@@ -233,34 +354,52 @@ def _call_end(text: str, start: int) -> int:
     return end
 
 
-def _string_literals(text: str, start: int, end: int) -> list[str]:
+def _string_literals(text: str, start: int, end: int, *, splice: bool = True) -> list[str]:
     """The string and template literals in ``text[start:end]``, as written (a template's
     ``${…}`` stays in place), so a command concatenated from pieces reads as one line."""
     out: list[str] = []
-    i = start
+    i = last = start
+    joined = False
     while i < end:
         ch = text[i]
         if ch in "'\"`":
             j = i + 1
             while j < end and text[j] != ch:
                 j += 2 if text[j] == "\\" else 1
-            out.append(text[i + 1:j])
+            piece = text[i + 1:j]
+            # `'cur' + 'l -s ...'`: JavaScript joins the pieces with nothing between them.
+            if splice and joined and text[last:i].strip() == "+":
+                out[-1] += piece
+            else:
+                out.append(piece)
+            joined = True
             i = j + 1
+            last = i
         else:
             i += 1
     return out
 
 
+def _span(origin: Sequence[int] | None, start: int, end: int) -> tuple[int, int]:
+    """A span of a view as a span of the file."""
+    return (start, end) if origin is None else original_span(origin, start, end)
+
+
 def _collect(
     f: IndexedFile,
+    text: str,
     patterns: tuple[re.Pattern[str], ...],
     out: list[Evidence],
     seen: set[tuple[str, int, int]],
+    origin: Sequence[int] | None = None,
 ) -> None:
-    """Add this file's matches in line order, the order a single alternation used to yield."""
+    """Add this file's matches in line order, the order a single alternation used to yield.
+    ``text`` is the file's compiled-call view, or a rewritten view with ``origin`` mapping each
+    of its characters to the file."""
     found: list[Evidence] = []
     for pattern in patterns:
-        for _m, ev in f.finditer(pattern):
+        for m in pattern.finditer(text):
+            ev = f.evidence_for_span(*_span(origin, m.start(), m.end()))
             key = (ev.file, ev.line_start, ev.line_end)
             if key not in seen:
                 seen.add(key)

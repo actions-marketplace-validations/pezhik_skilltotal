@@ -7,7 +7,8 @@ it out to a team, and what to do when it does not work.
 
 Coding agents install packages in the middle of a task, and the permission prompt, if there is
 one, shows only the command. The plugin checks each package on your machine, with the same engine
-as the CLI, before the install command runs.
+as the CLI, before the install command runs. Hooks for [other agents](agent-hooks.md) use the same
+check, each with a tier that says how far it has been tested.
 
 ## Commands the hook recognizes
 
@@ -17,7 +18,49 @@ as the CLI, before the install command runs.
   `pipx`, `poetry add`, `pdm add`, `pipenv install`, `rye add`, `pixi add --pypi` and
   `easy_install`
 - MCP servers: `claude mcp add`, `claude mcp add-json`, `codex mcp add` and `gemini mcp add`
-- Skills and extensions from GitHub: `npx skills add owner/repo` and `gemini extensions install`
+- Skills and extensions from GitHub: `npx skills add owner/repo` and `gemini extensions install`.
+  With `--skill NAME` (`-s`, several names, `owner/repo@NAME`), the skills installer copies only
+  the folder of each named skill, so only those folders are scanned: every folder whose `SKILL.md`
+  names the skill, wherever it is in the repository. The whole repository is scanned without
+  `--skill`, with `--all`, `--skill '*'` or a glob, when a name matches no folder, when a
+  `SKILL.md` front matter is one the installer's own fast reader gives up on (it then reads it
+  with a full YAML parser the hook does not reproduce), and when the repository holds a symbolic
+  link or junction (the installer copies what a link inside the repository points to). A name is
+  trimmed as the installer trims it, so `name: "helper "` is the skill `helper`. After
+  `owner/repo@`, only a version or a full 40-character commit is a ref; anything else is a skill
+  name. Text in a skill that names a file outside its folder (`../shared/x.sh`) brings no file
+  along, so that file is not part of the scan. The skills installer also fetches the
+  repository's git submodules, which the scan never does: a submodule inside what installs is
+  asked about, with its URL, and so is a `.gitmodules` path that is quoted or carries a comment,
+  or a `.gitmodules` with a control character in it.
+- Claude Code plugins: `claude plugin install name@marketplace` is looked up in the marketplace
+  Claude Code has on disk (`plugins/known_marketplaces.json` and its `marketplace.json`), and what
+  the entry fetches is scanned: a GitHub repository, a folder of one, an npm package or a folder of
+  the marketplace. An entry SkillTotal cannot resolve is asked about, by name, and so is a git
+  repository on another host, a zip archive, a `command` source, an entry that adds hooks or MCP
+  servers of its own, and an entry with dependencies.
+- Marketplaces: `claude plugin marketplace add owner/repo` scans the catalogue it adds
+  (`.claude-plugin/marketplace.json`) and the folder of every plugin it lists in that repository,
+  so a catalogue that lists a malicious plugin is blocked when it is added, with the plugin named.
+  This narrowing applies only when every plugin is a relative path in the repository or a plain
+  npm package name. The whole repository is scanned when it has no plain catalogue file, a plugin
+  is the repository itself (`./`), a plugin path cannot be found, a plugin folder holds a link,
+  or any plugin comes from a GitHub repository, a git URL, a subfolder of one, an archive or
+  anything else, since such a source can name this very repository. An npm plugin, and one from
+  another repository, is checked when `claude plugin install name@marketplace` installs it, and a
+  `/plugin install` typed in the chat by the [sentinel](agent-hooks.md#the-sentinel), which
+  flags it at the next session start. A plugin
+  installed in the same command that adds its marketplace cannot be looked up yet and is asked
+  about. A link to a bare `marketplace.json` or a repository on another host is asked about.
+- `pip`, `uv` and `uvx` with `git+https://github.com/...#subdirectory=X` scan the whole
+  repository: the build runs in the full clone, where `setup.py` can read any file of it.
+- Editor extensions: `code --install-extension publisher.name[@version]` is checked on the Visual
+  Studio Marketplace, and the same command of `cursor`, `windsurf` and `codium` on Open VSX. They
+  block as in `guard`: on malicious indicators, not on high risk alone. A `.vsix` on disk is your
+  own file, and `--pre-release` is asked about, since a scan reads the stable release.
+
+Typing `/plugin install` yourself, the Extensions panel and automatic updates run no command, so no
+hook sees them. The [sentinel](agent-hooks.md#the-sentinel) does.
 
 The hook reads a command the way the shell would, so it finds installs behind `sudo`, `env`,
 `timeout`, `nohup`, `bash -c '...'`, `eval '...'`, `cmd /c`, `xargs` and `find -exec`. It also
@@ -40,8 +83,8 @@ alone does not count).
 ## What happens to the install
 
 - **Malicious indicators:** the command is denied, and the agent is told the finding and its
-  file:line. The hook has no accept file and reads no baseline, `.skilltotal.toml` or inline
-  marker, so there is no override: after you have reviewed the package, run the install yourself
+  file:line. The hook has no accept file and reads no baseline, inline marker or project
+  `.skilltotal.toml`, so there is no override: after you have reviewed the package, run the install yourself
   outside the agent ([Accepting findings](accepting-findings.md#the-claude-code-plugin)).
 - **High or critical risk:** Claude Code asks you to approve the install and shows the top
   finding.
@@ -63,6 +106,8 @@ alone does not count).
   - the sixth and later packages in one command
   - a package name a letter or two away from a popular one
   - a package with an install script SkillTotal could not read, or with nothing it could read
+  - a release younger than your [minimum release age](#minimum-release-age), or one whose age is not
+    known, when you set one
   - an error inside the hook: outside CI, SkillTotal never denies an install because of its own
     failure
 - **Clean:** the package installs as usual, and the agent gets a one-line note with the version
@@ -73,7 +118,10 @@ alone does not count).
   (`npm ci`, `npm install`, `pip install -r`, `uv sync`, `poetry install`, updates such as
   `npm update`, and `uv run` in a project), from a local path (`pip install -e .`,
   `npm install ./dir`), or a script downloaded and run (`curl ... | bash`,
-  `curl -o i.sh ... && bash i.sh`, `iex (irm ...)`). Outside CI they run as usual.
+  `curl -o i.sh ... && bash i.sh`, `iex (irm ...)`). Outside CI they run as usual. Nothing in them
+  is scanned, but a lockfile's public-registry entries are looked up on OSV's list of known
+  malicious packages, and a listed version is denied, in and out of CI
+  ([Lockfile lookup](#the-lockfile-lookup)).
 - **MCP servers with no package:** a server reached at a URL (`claude mcp add --transport http`
   or `--transport sse`, `codex mcp add --url`, `claude mcp add-json` with a `url`) or run from a
   container image (`claude mcp add x -- docker run ... image`, `podman run`). Nothing is
@@ -153,6 +201,25 @@ A package whose installer reads the public registry is checked on the public reg
 mirror is set. Only checks of mirror packages get the mirror settings and the token. A verdict for a
 mirror package is cached separately from the public one, for an hour.
 
+### The lockfile lookup
+
+For an install that names no package, or names one in a project that lists others
+(`npm install x`), the hook reads the lockfile and sends the names and exact
+versions of public-registry packages to [OSV](https://osv.dev) (`api.osv.dev`, operated by Google).
+Nothing else is sent. To turn it off, set `SKILLTOTAL_OSV=0`. A package goes out only when the
+install itself would fetch it from the public registry: its lockfile records a public URL, or, for
+a lockfile that records none (pnpm, yarn berry, pinned requirements, poetry), no custom registry is
+configured anywhere the installer reads. A scope that an `.npmrc` maps elsewhere or holds a token
+for is never sent, nor is a git, file or link dependency or an entry from another host.
+
+A version listed as `MAL-...` is denied. A clean result reads "No known-malicious version in OSV",
+which says what OSV knows: it lists known malware only, a brand-new package is not on it, and a
+lookup is not a scan of the code. If OSV cannot be reached, the console says the packages were not
+checked and the install goes on, in CI too unless `SKILLTOTAL_STRICT_OSV=1` denies it. Scanning
+itself sends none of your code anywhere: to scan a named package, the hook downloads it from its
+registry. The full table of what is sent, and the limits, are in
+[docs/agent-hooks.md](agent-hooks.md#what-goes-over-the-network).
+
 ### The console line
 
 Every install command gets one line in the Claude Code console: what was checked and its score,
@@ -161,6 +228,32 @@ it installs from package-lock.json, and SkillTotal checks only the packages a co
 A `git clone` gets a line too: the repository it fetches is not checked (it is not denied for
 that, in CI either).
 
+## Minimum release age
+
+Off by default. To be asked before an agent installs a release that is only days old, put a limit in
+`~/.skilltotal.toml`, in your home folder:
+
+```toml
+[policy]
+min_age = "7d"
+```
+
+The hook then asks about a package whose exact release the registry published less than that long
+ago, and names the date and the age. It also asks when the age is not known, as it does for anything
+it could not check: the registry gives no usable date, or the package comes from a git repository,
+whose dates its author chooses. In CI both are denied, and `SKILLTOTAL_ALLOW_UNCHECKED` has no kind
+for them. Malicious indicators are denied at any age.
+
+Only the file in your home folder counts. A `.skilltotal.toml` in the project or in the package cannot
+set, lower or turn off the limit. If your own file has an error that may hide a limit, the hook asks
+about every package until it is fixed; `skilltotal guard` names the error. When the file is not valid
+TOML, or has an unknown key, and neither looks like a limit, the hook's line in your console says that
+it sets none.
+
+The limit covers the packages a command names, not their dependencies or an install from a lockfile.
+Waiting does not show that a release is safe. The rules are the same as in
+[`guard --min-age`](cli.md#minimum-release-age).
+
 ## CI (strict mode)
 
 In CI nobody is there to answer a question, so everything SkillTotal would ask about is denied.
@@ -168,7 +261,7 @@ So is every install it could not check, unless `SKILLTOTAL_ALLOW_UNCHECKED` list
 
 | Kind | What it covers |
 |---|---|
-| `lockfile` | An install from a lockfile, manifest or requirements file (`npm ci`, `pip install -r`, `uv sync`) |
+| `lockfile` | An install from a lockfile, manifest or requirements file (`npm ci`, `pip install -r`, `uv sync`), also when it comes with a named package (`npm install x` in a project that lists others), what the project's own settings run during it, and the other packages the project replaces |
 | `local` | An install from a local path (`pip install -e .`, `npm install ./dir`) |
 | `script` | A script downloaded and run (`curl ... \| bash`, `iex (irm ...)`) |
 | `partial` | A package that was checked but not all of it (see below) |
@@ -201,7 +294,7 @@ done, the same command goes through if the package is clean.
 
 ## Git sources, the verdict cache and timing
 
-Packages from GitHub (`github:owner/repo#v1.2.0`, `git+https://github.com/...@ref`) and the
+Packages from GitHub (`github:owner/repo#v4.17.21`, `git+https://github.com/...@ref`) and the
 repositories that `npx skills add` and `gemini extensions install` fetch are scanned at the ref that
 will be installed; checking them needs `git` on `PATH`.
 
@@ -210,7 +303,8 @@ repository for an hour), so repeated `npx prettier` or `uvx ruff` calls don't tr
 When the engine or ruleset version changes, everything is scanned again. The verdicts are kept in
 `hook-cache.json` in `SKILLTOTAL_CACHE_DIR` when it is set, else in `skilltotal/` under
 `XDG_CACHE_HOME`, `%LOCALAPPDATA%` or `~/.cache`, the first that is set; delete the file to start
-over.
+over. With a [minimum release age](#minimum-release-age), the date npm gives for an exact version is
+kept beside it in `release-dates.json`; the age is worked out anew for every command.
 
 A first check takes a second or two for a small package, about 10 seconds for one the size of
 `typescript` or `lodash`, half a minute for `openai` and about a minute for `django` (about 2,000
@@ -241,6 +335,12 @@ both together (`pipx upgrade skilltotal` or `pip install -U skilltotal`) to get 
 checks. In CI, every command is denied until the CLI works, and the console line says how to fix
 it.
 
+The hook starts the CLI without `PYTHONPATH`, `PYTHONHOME` and `PYTHONPYCACHEPREFIX`, and without a
+relative `PYTHONUSERBASE` (the Claude directory's plugin drops any): with `.` or an empty element
+in them Python would load a `skilltotal` folder of the project in place of the CLI. The plugin's MCP
+server starts with the first three empty, which Python reads as not set. A CLI that is
+found only through `PYTHONPATH` therefore counts as missing; install it with pipx or pip.
+
 Outside CI, a command that cannot install anything (no installer, interpreter, shell, download or
 decoder named in it, and nothing the shell fills in, such as `$`, globs or escapes) skips the CLI,
 so `git status` or `ls` costs no Python start. In CI every command goes to the CLI.
@@ -265,6 +365,8 @@ The hook reads these environment variables from the environment Claude Code runs
 | `SKILLTOTAL_STRICT` | unset | `1` (or `true`, `yes`, `on`) turns CI strict mode on anywhere, `0` (or `false`, `no`, `off`) turns it off. Unset, strict mode follows the CI variables (see [CI](#ci-strict-mode)) |
 | `SKILLTOTAL_ALLOW_UNCHECKED` | empty | Comma-separated kinds of unchecked install that strict mode lets through: `lockfile`, `local`, `script`, `partial`, `remote`, `container`, `registry` |
 | `SKILLTOTAL_STRICT_PARTIAL` | off | `1`: strict mode also denies a partly analyzed package |
+| `SKILLTOTAL_STRICT_OSV` | off | `1`: strict mode also denies a [lockfile lookup](#the-lockfile-lookup) that covered less than it should have: OSV did not answer, or entries could not be read |
+| `SKILLTOTAL_OSV` | on | `0` (or `false`, `no`, `off`) turns off the [lockfile lookup](#the-lockfile-lookup), which sends the names and exact versions of public-registry packages to OSV |
 | `SKILLTOTAL_HOOK_BUDGET` | 60 (600 in strict mode) | Seconds all checks of one command share; at most 100 (840 in strict mode) |
 | `SKILLTOTAL_WORKERS` | up to 4 | Processes one large check may use; `1` turns this off |
 | `SKILLTOTAL_CACHE_DIR` | see [the verdict cache](#git-sources-the-verdict-cache-and-timing) | Folder for the verdict cache |
@@ -281,10 +383,40 @@ CI.
 
 - **Dependencies.** It scans the package a command names, not the packages it pulls in.
 - **Installs that name no package.** `npm install`, `npm ci`, `pip install -r requirements.txt` and
-  `uv sync` install from a lockfile or a requirements file, which the hook does not read. The hook
-  says so in the console. In CI it denies them unless `SKILLTOTAL_ALLOW_UNCHECKED` includes
-  `lockfile`.
-- **Scripts and shell-profile definitions.** The hook reads only the command line. It does not
+  `uv sync` install from a lockfile or a requirements file. Their code is not scanned: the lockfile
+  is only [looked up in OSV](#the-lockfile-lookup), for the entries that come from the public
+  registry. The hook says so in the console. In CI it denies them unless
+  `SKILLTOTAL_ALLOW_UNCHECKED` includes `lockfile`.
+- **The project around a named package.** `npm install x` in a project also installs what its
+  `package.json` lists and obeys its settings, as `npm install` does. The hook checks `x`, and the
+  console line says that the rest was not checked, beyond the OSV lookup of the lockfile. In CI that part needs `lockfile` allowed, like
+  the bare install. The same goes for `pnpm add`, `yarn add`, `bun add`, `uv add`, `poetry add`,
+  `pdm add`, `pipenv install x`, `rye add` and `pixi add`, and for code the project's settings run:
+  `node-options` or `script-shell` in `.npmrc` (for `npx` too), `.pnpmfile.cjs`,
+  `configDependencies`, yarn's `yarnPath` and `plugins`. When the project takes the named package
+  itself from somewhere else (an override, `[tool.uv.sources]`, an existing
+  `"x": "file:./x.tgz"`), the hook asks, and CI denies.
+- **Other packages the project replaces.** The hook asks when `npm install x` obeys something that
+  puts other code in the place of a package you did not name:
+  - an entry in `overrides`, `resolutions` or `pnpm-workspace.yaml` that points to another package
+    (`npm:other@1`), a URL, git or a file. One that only picks a version is not a question.
+  - `packageExtensions` of pnpm or yarn that give a package new dependencies.
+  - a lockfile entry with an address outside the registry you use, or with the address of another
+    package. What a `package.json` of the project lists that way itself is not a question.
+  - a lockfile the hook could not read: one with merge conflict marks, or over 8 MB.
+  - a manifest, lockfile or settings file that the same command writes first
+    (`cp web/package.json . && npm install x`).
+
+  In CI, these need `lockfile` allowed. Some things are only said, and in CI need `lockfile` as
+  well: a patch (`patchedDependencies`, `patch:`), an alias that a dependency asks for, a scope
+  registry that the project's own `.npmrc` names, and a command in front of the install that may
+  change the manifest (`git checkout`, `git pull`, `patch`, or a tool the hook does not know that
+  names the file). pnpm's `package.yaml` and `package.json5` are noticed but not read.
+- **The folder an install runs in.** The hook follows a plain `cd` in front and the options that
+  name a project (`--prefix`, `-C`, `--dir`, `--cwd`, uv's `--project` and `--directory`, poetry's
+  `-C` and `-P`, pdm's `-p`, pixi's `--manifest-path`, rye's `--pyproject`). When it cannot tell
+  the folder, the install counts as one in a project that lists other packages.
+- **Scripts and shell-profile definitions.** The hook works from the command line. It does not
   read a script on disk (`bash install.sh`, `cat install.sh | bash`) or the aliases, functions and
   variables your shell profile defines, and such a command is not treated as an install: it runs
   without a console line, in CI too. Shell setup lines such as `eval "$(pyenv init -)"` or
@@ -304,12 +436,15 @@ CI.
   when minified. A VS Code extension's entry points are read up to 8 MiB.
 - **Editor extension updates, and servers that update themselves.** An editor extension updates
   from its marketplace, and an MCP server started with `npx -y some-server` runs the latest
-  release each time. No install command runs, so the hook sees nothing. Schedule
-  `skilltotal guard --installed --state FILE` to catch a bad update the day after it lands
+  release each time. No install command runs, so the hook sees nothing. The plugin's
+  [sentinel](agent-hooks.md#the-sentinel) runs `skilltotal watch` at session start and tells the
+  agent what is flagged at the next one. Between sessions, schedule `skilltotal watch`, or
+  `skilltotal guard --installed --state FILE` to read every file
   ([Installed components](installed-components.md#catching-a-malicious-update)).
 - **SkillTotal's own reports.** A SARIF report, JSON report or baseline that SkillTotal wrote into
-  the scanned folder is recognised by its content (pure JSON of exactly that shape), listed in the
-  report and not scanned: its rule descriptions quote detection patterns.
+  the scanned folder is recognised by its content (pure JSON of exactly that shape), never by its
+  name, listed in the report and not scanned: its rule descriptions quote detection patterns. A
+  file of that shape that the component hands to a shell is scanned.
 - **Platform-specific wheels.** A PyPI release is scanned as one of its files, chosen the same way
   on every machine: a pure-Python wheel when it has one, else a platform wheel in a fixed order
   (Linux x86-64, then Windows x64, then macOS, then the rest; the newest CPython first); the source
@@ -323,8 +458,11 @@ It is a static guardrail, not a sandbox. For code you don't trust, run the agent
 
 ## Rolling out to a team
 
+Templates for other agents, and `allowManagedHooksOnly`, are in
+[docs/agent-hooks.md](agent-hooks.md#rolling-out-to-a-fleet).
+
 1. **Install the CLI at a pinned version** on each machine, for example
-   `pipx install skilltotal==0.88.0`, with the same version as the plugin.
+   `pipx install skilltotal==1.76.0`, with the same version as the plugin.
 2. **Enable the plugin for everyone** with Claude Code's managed settings file,
    `managed-settings.json` in `/Library/Application Support/ClaudeCode/` (macOS),
    `/etc/claude-code/` (Linux and WSL) or `C:\Program Files\ClaudeCode\` (Windows). Register the
@@ -344,7 +482,8 @@ It is a static guardrail, not a sandbox. For code you don't trust, run the agent
 3. **Hold the plugin at a release.** The marketplace serves the plugin from the repository's
    `stable` branch. That branch moves to a release tag only after the release is published, so an
    update never brings unreleased plugin code. A machine updates when someone runs
-   `claude plugin update skilltotal@skilltotal` or turns on auto-update for the marketplace. To
+   `claude plugin update skilltotal@skilltotal` or turns on auto-update for the marketplace
+   (`/plugin`, the Marketplaces tab, `skilltotal`; see [Updating](updating.md)). To
    keep every machine on one release until you move it, host your own marketplace. It is a
    repository with a `.claude-plugin/marketplace.json` that names the release tag, and you
    register it in step 2 in place of `pezhik/skilltotal`:
@@ -360,7 +499,7 @@ It is a static guardrail, not a sandbox. For code you don't trust, run the agent
            "source": "git-subdir",
            "url": "https://github.com/pezhik/skilltotal.git",
            "path": "plugin",
-           "ref": "v0.88.0"
+           "ref": "v1.76.0"
          }
        }
      ]
@@ -379,11 +518,36 @@ It is a static guardrail, not a sandbox. For code you don't trust, run the agent
    verdicts are kept in the cache file (see
    [the verdict cache](#git-sources-the-verdict-cache-and-timing)); `SKILLTOTAL_CACHE_DIR` moves it.
 
+## The plugin for the Claude directory
+
+[`plugin-directory/`](../plugin-directory) holds the same plugin in the form the Claude plugin
+directory can read. Its hook script is short: the CLI does the pre-filter and the version comparison
+and prints every answer itself. What differs from the plugin on this page:
+
+- The MCP server is the hosted one, which needs a sign-in, instead of the local `skilltotal mcp`.
+- One message covers a CLI that is missing, older than the plugin or broken. It also comes at the
+  start of a session.
+- A CLI from before the `--plugin` option still checks installs, but the message follows every
+  command it says nothing about, and CI denies every command until the CLI is updated.
+- When Windows refuses to start `skilltotal.exe`, the hook uses the `python` on `PATH`.
+
+Install one of the two, not both: each would check every command.
+
 ## Troubleshooting
+
+To see the plugin stop a real install, install a neutered attack from
+[SkillStrike](https://github.com/pezhik/skillstrike) the way a real one arrives, for example
+`npx skills add pezhik/skillstrike --skill skill-secret-theft-script -a claude-code -y`. The
+plugin should deny it, and its harmless twin `skill-secret-theft-script-benign` should install.
 
 - **"the skilltotal CLI is not on PATH".** The plugin could not find the CLI. Install it
   (`pipx install skilltotal`), run `pipx ensurepath`, and start Claude Code from a new terminal.
   `skilltotal --version` must work in that terminal.
+- **"the skilltotal CLI failed to run" on Windows.** Smart App Control may refuse to start
+  `skilltotal.exe`, the launcher pip writes. Since 0.99.1 the plugin hooks then run the CLI
+  with the Python next to that launcher or one folder above it. This message now means that Python
+  is missing too. `python -P -m skilltotal --version` in a terminal (Python 3.11+) shows whether the
+  CLI runs.
 - **"SkillTotal CLI X is older than the plugin Y".** The CLI still checks, but misses what newer
   releases read. Run `pipx upgrade skilltotal` or `pip install -U skilltotal`.
 - **"not checked within SkillTotal's 60-second time limit".** A first check of a large package

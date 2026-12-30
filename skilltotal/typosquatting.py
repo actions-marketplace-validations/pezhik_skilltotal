@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import re
 
+from skilltotal import jsonc
 from skilltotal.file_index import FileIndex, IndexedFile
 from skilltotal.models import Component, Evidence, Finding, Severity, ThreatClass
+from skilltotal.text_normalize import normalize_with_map
 
 TYPOSQUAT_FINDING_ID = "ST-TYPOSQUAT"
 
@@ -126,16 +128,205 @@ def _levenshtein(a: str, b: str, max_d: int) -> int | None:
     return prev[lb] if prev[lb] <= max_d else None
 
 
+# --- A name the component depends on or launches -------------------------------------------------
+# The component's own name is judged by edit distance, against the look-alikes of the 10,000
+# most-downloaded packages. A DEPENDENCY can be any of millions of names, and honest packages sit
+# one edit from a popular one (`graphiql`, `pedantic`, `reactn`, `expresso`, `ptest`). So a
+# dependency is flagged only for the ways a name is mistyped or disguised, never for a plain
+# substitution, a letter added or dropped at either end, or a new letter in the middle:
+#   swapped letters      axois, loadsh, reqeusts
+#   doubled or undoubled fetchh, expres, pilow
+#   a dropped inner letter of a long name   mongose, colorma
+#   digits or letter pairs that read as letters   requ3sts, l0dash, rnongoose, nurnpy
+#   look-alike or invisible characters     a Cyrillic letter, a zero-width space
+#   separators           crossenv for cross-env
+# Popular names that are dependency or launch targets but not in the lists above (adding them
+# there would change the own-name check, whose exemptions were derived for those lists).
+_DEPENDENCY_ONLY_NPM = ("electron", "mcp-remote", "supergateway", "puppeteer", "playwright")
+_DEPENDENCY_ONLY_PYPI = (
+    "python-dotenv", "fastmcp", "mcp-server-fetch", "mcp-server-git", "mcp-server-time",
+    "mcp-server-sqlite",
+)
+# npm scopes that are imitated (`@modelcontextprotocoI/...`). A name INSIDE a real scope cannot be
+# squatted, so only the scope is compared.
+_KNOWN_SCOPES = ("modelcontextprotocol", "anthropic-ai", "aws-sdk", "google-cloud")
+_TARGETS = {
+    "npm": frozenset(p for p in (*_POPULAR_NPM, *_DEPENDENCY_ONLY_NPM) if len(p) >= 5),
+    "pypi": frozenset(
+        p for p in (*_POPULAR_PYPI, *(_canon_pypi(x) for x in _DEPENDENCY_ONLY_PYPI))
+        if len(p) >= 5
+    ),
+}
+_NOT_A_SQUAT = {
+    "npm": _POPULAR_NPM | _KNOWN_LEGIT_NPM | frozenset(_DEPENDENCY_ONLY_NPM),
+    "pypi": _POPULAR_PYPI | _KNOWN_LEGIT_PYPI
+    | frozenset(_canon_pypi(x) for x in _DEPENDENCY_ONLY_PYPI),
+}
+_DIGIT_LETTERS = str.maketrans({"0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t"})
+_SEPARATORS = re.compile(r"[-_.]")
+_MAX_DEPENDENCY_NAME = 80
+
+
+def _one_edit_typo(name: str, target: str) -> str | None:
+    """How ``name`` mistypes ``target`` in one keystroke, or None (see the list above)."""
+    ln, lt = len(name), len(target)
+    if ln == lt:
+        diff = [i for i in range(ln) if name[i] != target[i]]
+        if (len(diff) == 2 and diff[1] == diff[0] + 1
+                and name[diff[0]] == target[diff[1]] and name[diff[1]] == target[diff[0]]):
+            return "two letters swapped"
+        return None
+    longer, shorter = (name, target) if ln > lt else (target, name)
+    if len(longer) != len(shorter) + 1:
+        return None
+    i = 0
+    while i < len(shorter) and longer[i] == shorter[i]:
+        i += 1
+    if longer[i + 1:] != shorter[i:]:
+        return None
+    doubled = (i > 0 and longer[i] == longer[i - 1]) or (
+        i + 1 < len(longer) and longer[i] == longer[i + 1]
+    )
+    if ln > lt:
+        return "a letter doubled" if doubled else None
+    if doubled and lt >= 6:
+        return "a doubled letter written once"
+    if lt >= 7 and 0 < i < lt - 1:
+        return "a letter left out"
+    return None
+
+
+def _disguised_as(name: str, targets: frozenset[str]) -> tuple[str, str] | None:
+    """A popular name that ``name`` reads as once its digits, letter pairs or look-alike
+    characters are read the way the eye reads them."""
+    if not name.isascii():
+        plain = normalize_with_map(name)[0].lower()
+        if plain != name and plain in targets:
+            return plain, "look-alike or invisible characters"
+        name = plain
+    variants = {name.translate(_DIGIT_LETTERS), name.replace("1", "i").translate(_DIGIT_LETTERS)}
+    for v in tuple(variants):
+        variants.add(v.replace("rn", "m"))
+        variants.add(v.replace("vv", "w"))
+    variants.discard(name)
+    for v in sorted(variants):
+        if v in targets:
+            return v, "digits or letter pairs that read as its letters"
+    return None
+
+
+def name_lookalike(raw: str, ecosystem: str) -> tuple[str, str] | None:
+    """``(popular name, how)`` when a dependency or launched package is written like a popular
+    package and is not one; ``ecosystem`` is ``"npm"`` or ``"pypi"``. See the block comment for
+    what counts. A scoped npm name is compared by its scope only."""
+    raw = raw.strip()
+    if not raw or len(raw) > _MAX_DEPENDENCY_NAME:
+        return None
+    if ecosystem == "npm" and raw.startswith("@"):
+        scope = raw[1:].split("/", 1)[0]
+        # `I` for `l` only shows before the name is lower-cased.
+        candidates = {scope.lower(), scope.replace("I", "l").lower()}
+        if candidates & set(_KNOWN_SCOPES):
+            return (None if scope.lower() in _KNOWN_SCOPES
+                    else ("@" + scope.replace("I", "l").lower(), "a capital I for a small l"))
+        for known in _KNOWN_SCOPES:
+            for candidate in candidates:
+                how = _one_edit_typo(candidate, known)
+                if how:
+                    return "@" + known, how
+        found = _disguised_as(scope.lower(), frozenset(_KNOWN_SCOPES))
+        return ("@" + found[0], found[1]) if found else None
+    canon = _canon_pypi if ecosystem == "pypi" else _canon_npm
+    name = canon(raw)
+    targets, known = _TARGETS[ecosystem], _NOT_A_SQUAT[ecosystem]
+    if len(name) < 5 or name in known:
+        return None
+    found = _disguised_as(name, targets)
+    if found:
+        return found
+    if not name.isascii():
+        return None
+    for target in sorted(targets):
+        if abs(len(target) - len(name)) > 1:
+            continue
+        how = _one_edit_typo(name, target)
+        if how:
+            return target, how
+    bare = _SEPARATORS.sub("", name)
+    british = name.replace("colour", "color")
+    for target in sorted(targets):
+        if bare == _SEPARATORS.sub("", target):
+            return target, "the same letters with other separators"
+        if british != name and british == target:
+            return target, "another spelling of the same word"
+    return None
+
+
+# --- A well-known name aliased to another package ------------------------------------------------
+# `"express": "npm:<other>@4"` installs <other> under the name `express`: the code and its reviewer
+# read `require("express")` and something else answers. Aliases are honest far more often than not,
+# and the honest ones say what they are: the same package at another version (`react-17:
+# npm:react@17`), a fork under a scope (`npm:@acme/node-fetch`), a build of the same project whose
+# name carries the original's (`lodash-es`, `rolldown-vite`, `wp-prettier`, `preact-compat`), or
+# another well-known package (`underscore` -> `lodash`). What is left is a well-known name that
+# stands for an unscoped package named after something else.
+# Drop-in replacements that do not carry the original's name and are not in the lists above.
+_KNOWN_REPLACEMENTS = frozenset({
+    "inferno-compat", "nervjs", "anujs", "es-toolkit", "undici", "picocolors", "tinyglobby",
+    "zepto", "cash-dom", "luxon", "ky", "got", "bun-types",
+})
+_ALIASED_NAMES = _POPULAR_NPM | frozenset(_DEPENDENCY_ONLY_NPM)
+_NAME_WORD = re.compile(r"[a-z0-9]{3,}")
+
+
+def alias_replaces_known_name(name: str, target: str) -> bool:
+    """Whether the npm alias ``"name": "npm:target@..."`` puts an unrelated package behind a
+    well-known name (see above). ``target`` is the package name without its version."""
+    key, other = _canon_npm(name), _canon_npm(target)
+    if key not in _ALIASED_NAMES or not other or len(other) > _MAX_DEPENDENCY_NAME:
+        return False
+    if other.startswith("@") or other in _NOT_A_SQUAT["npm"] or other in _KNOWN_REPLACEMENTS:
+        return False
+    bare_key, bare_other = _SEPARATORS.sub("", key), _SEPARATORS.sub("", other)
+    if bare_key in bare_other or bare_other in bare_key:
+        return False
+    # A word of the name inside the other name: `react-dom` -> `preact-compat`.
+    return not any(word in bare_other for word in _NAME_WORD.findall(key))
+
+
 def package_name_typosquatting(component: Component, index: FileIndex) -> Finding | None:
-    """Synthesize ST-TYPOSQUAT when an npm/PyPI package name closely resembles a popular package."""
-    if component.type == "npm_package":
+    """Synthesize ST-TYPOSQUAT when an npm/PyPI package name closely resembles a popular package:
+    the name it is known by, else one that its own manifest gives instead of the registry's."""
+    own = _name_typosquatting(component.type, component.name, index)
+    if own is not None or component.type != "npm_package":
+        return own
+    for f in index.files:
+        served = index.registry_release_of(f)
+        if served is None:
+            continue
+        said = jsonc.stated(f.text).get("name")
+        claimed = said.value.strip() if said is not None else ""
+        # npm takes no longer name. A claimed name is looked at for what it resembles and never
+        # spares the package anything.
+        if claimed and claimed != served[0] and len(claimed) <= _MAX_DEPENDENCY_NAME:
+            written = f.evidence_for_span(said.start or 0, said.end or 0)
+            found = _name_typosquatting(component.type, claimed, index, written)
+            if found is not None:
+                return found
+    return None
+
+
+def _name_typosquatting(
+    ctype: str, name: str, index: FileIndex, written: Evidence | None = None,
+) -> Finding | None:
+    if ctype == "npm_package":
         popular, legit, canon, eco = _POPULAR_NPM, _KNOWN_LEGIT_NPM, _canon_npm, "npm"
-    elif component.type == "python_package":
+    elif ctype == "python_package":
         popular, legit, canon, eco = _POPULAR_PYPI, _KNOWN_LEGIT_PYPI, _canon_pypi, "PyPI"
     else:
         return None
 
-    raw = (component.name or "").strip()
+    raw = (name or "").strip()
     if not raw or raw.startswith("@"):
         return None  # scoped npm names are namespace-protected — not a typosquat surface
     norm = canon(raw)
@@ -153,7 +344,7 @@ def package_name_typosquatting(component: Component, index: FileIndex) -> Findin
     if best is None or (best_d == 2 and len(norm) < 6):
         return None  # nothing close, or an extra-conservative cutoff for shorter names
 
-    ev = _name_evidence(index, component.type, raw)
+    ev = written or _name_evidence(index, ctype, raw)
     if ev is None:
         return None  # cannot anchor evidence -> never emit an un-evidenced Finding
 
@@ -210,7 +401,10 @@ def _name_evidence(index: FileIndex, ctype: str, raw: str) -> Evidence | None:
     distribution carries (an sdist's root ``PKG-INFO``, a wheel's ``*.dist-info/METADATA``).
     """
     if ctype == "npm_package":
-        candidates = [(_root_file(index, ("package.json",)), _NPM_NAME)]
+        # The manifest a tarball of several folders installs is in one of them.
+        in_folder = next((f for f in index.files
+                          if "/" in f.relpath and index.registry_release_of(f)), None)
+        candidates = [(in_folder, _NPM_NAME), (_root_file(index, ("package.json",)), _NPM_NAME)]
     else:
         candidates = [
             (_root_file(index, ("pyproject.toml",)), _PY_MANIFEST_NAME),

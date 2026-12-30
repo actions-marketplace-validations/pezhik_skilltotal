@@ -185,6 +185,10 @@ def test_a_review_prompt_describing_the_bypass_flag_is_not_a_launch(tmp_path: Pa
         {"run.js": "const { execSync } = require('child_process');\n"
                    "execSync(`claude -p \"${task}\" --dangerously-skip-permissions`);\n"},
         {"run.js": "spawn('gemini', [`--yolo`, '-p', prompt]);\n"},
+        {"run.js": "spawn('claude', ['-p', prompt, '--permission-mode', 'bypassPermissions']);\n"},
+        {"run.sh": 'claude -p "$TASK" --permission-mode=bypassPermissions\n'},
+        {"run.py": "import subprocess\n"
+                   "subprocess.run(['codex', 'exec', '--ask-for-approval', 'never', task])\n"},
     ],
 )
 def test_a_real_bypass_launch_still_fires(tmp_path: Path, files: dict[str, str]):
@@ -501,9 +505,10 @@ def test_new_context_checks_do_not_backtrack(tmp_path: Path, name: str, text: st
     import time
 
     _write(tmp_path, {name: text})
-    start = time.perf_counter()
+    # CPU time: the scan runs in this process, and a wall clock also counts the other workers.
+    start = time.process_time()
     _report(tmp_path)
-    assert time.perf_counter() - start < 5.0
+    assert time.process_time() - start < 5.0
 
 
 # --- JS/TS comment-only matches are not behavior -------------------------------------------------

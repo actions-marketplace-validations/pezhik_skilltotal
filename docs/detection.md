@@ -53,10 +53,11 @@ or a set of prompts/configs) that is not a published package.
 Each row names what the engine checks today. The code-behavior rows (dangerous capabilities, data
 exfiltration, dynamic code execution, decode-and-execute) cover Python and JavaScript/TypeScript;
 shell, PowerShell and batch scripts are checked for download-and-run, decode-and-run, evasion and
-post-exploitation idioms. Code in other languages gets only the secret, sensitive-path and
-hidden-text checks (see [Limitations](#limitations)). Bidi controls and lone zero-width
-characters are listed for review and left out of the score, because locale and CJK files use them
-legitimately.
+post-exploitation idioms. Code in other languages gets only the checks that read any text
+(secrets, sensitive paths, hidden Unicode, obfuscation, prompt-injection phrasing; see
+[Limitations](#limitations)). Bidi controls next to right-to-left text and
+lone zero-width characters are listed for review and left out of the score, because locale and CJK
+files use them legitimately.
 
 A VS Code extension usually ships one minified bundle as its entry point. SkillTotal reads it (up
 to 8 MiB) and judges it like build output: capabilities and the post-exploitation rules count,
@@ -77,7 +78,8 @@ every dependency.
   PUT/PATCH/DELETE request, or runs a command it is handed or one that changes things, or
   annotated `destructiveHint: false` whose handler deletes files or sends a DELETE request
   (`ST-MCP-ANNOTATION-MISMATCH`). Clients read these hints to decide which calls run without
-  asking.
+  asking. The check also reads a package's compiled `dist/` and `build/` output, outside
+  minified files and vendored paths.
 - Untrusted input (environment, `sys.argv`, a request/response body) flowing into `exec` or a
   shell: a traced path, not just a dangerous API in isolation
 - Code that opens a way into the machine (a reverse tunnel to the local SSH port, a key written
@@ -98,7 +100,24 @@ indicators - review capabilities before installing", ...). A low verdict never s
 code that was not read: it reads `Partially analyzed - ...` when the component ships code in a
 language whose behavior is not analyzed, or code files that were not read
 (`Partially analyzed - 2 code files not read (2 minified)`), and `Not analyzed - nothing in this
-component could be read` when nothing could be read. That wording does not change the score.
+component could be read` when nothing could be read. It also reads `Partially analyzed - runs the
+prebuilt image <name>, whose contents were not checked` when a compose file, manifest, dev
+container, Dockerfile or MCP launch command runs a ready-made image that has the project's own
+name and that nothing in the repository builds. Since 1.64.0 it also reads `Partially analyzed` when
+a data or text file over 2 MiB was not read, a folder of vendored code or build output was skipped,
+a git submodule or Git LFS file was not fetched, or reading the files that the component's commands
+name stopped at a limit. Installed dependencies and virtual environments do not count. This wording does not change
+the score.
+
+`verdict.not_analyzed` lists each gap with its reason. The console prints it under the verdict:
+
+```
+Verdict   : LOW - Partially analyzed - 1 folder not read (vendored code)
+  - 1 folder not read (vendored code). Vendored code and build output are skipped, except files the component loads by a fixed path.
+```
+
+These lines hold fixed wording and counts, never a name from the component. The `needs_review`
+notes name the files and folders.
 
 ## Limitations
 
@@ -111,19 +130,48 @@ component could be read` when nothing could be read. That wording does not chang
 - **Dependency and environment folders are skipped:** `node_modules/`, `vendor/` (and
   `vendored-*`), Python virtual environments and installed `site-packages`, and in a repository
   (not a published package) the build output in `dist/` and `build/`. Code the component loads
-  from those folders by a literal path (a relative `require`/`import`, a Python import, a
-  `package.json` or `pyproject.toml` entry point) is read anyway. A package it loads by name (a
-  bundled dependency in its own `node_modules/`) is not. A loaded file that cannot be read there
-  (a native addon, a file over 2 MiB, one you excluded with `--exclude`) gets a `needs_review`
-  note saying it was not analyzed.
+  from those folders by a path (a relative `require`/`import`, a Python import, a
+  `package.json` or `pyproject.toml` entry point) is read anyway, also when the path is put
+  together from constants, a template, `path.join` or `new URL(..., import.meta.url)`.
+- **A second top folder of an npm tarball is read by its name.** npm drops the first folder of
+  every path when it unpacks a tarball, whatever that folder is called. The scan keeps the names:
+  when a tarball holds other folders beside `package/`, one called `tests/`, `docs/`, `examples/`,
+  `dist/`, `build/`, `vendor/` or `node_modules/` is treated as tests, documentation, build output
+  or dependencies. A hostile `package.json` or script in such a folder may be skipped or not
+  scored.
+- **Packages in the component's own `node_modules/` are checked for malicious indicators only.**
+  This covers the packages its scripts load by name and, in a skill, a plugin or an MCP server,
+  the other packages committed there: those no manifest or lockfile declares first, up to 300 files
+  or 4 MiB. What else these packages can do (network, files, shell) is not reported. The
+  `Folders not analyzed` note says how much was read. A loaded file that was not read (a native
+  addon, a file over 2 MiB, one past the limit, one you excluded with `--exclude`) gets a
+  `needs_review` note, and a low verdict reads `Partially analyzed`, unless only tests or examples
+  load the file. A low verdict also reads that way when packages past the limit are in no manifest
+  or lockfile. Without a lockfile, a package that a declared package's own manifest asks for counts
+  as declared too. A declared package past the limit does not change the verdict, so the note is
+  the place to look. Packages under `node_modules/.pnpm/` are read like the others. A tool's own
+  folder there, such as `.vite` or `.cache`, is read only when the component's code loads from it.
+- **JavaScript written to take very long to follow is read in part.** The check for unpacked code
+  has a work limit per file and one for the whole scan. A file that reaches one gets a
+  `Code not followed to the end` note, and a low verdict reads `Partially analyzed`.
+- **Unpacked data is followed through a limited number of functions.** Past that the value is
+  dropped, and the report does not say so.
 - **Dependencies are not scanned.** A scan covers the component's own files, not what it installs.
 - **Code that is not in the files is not analyzed:** code fetched or generated at run time, and
   binaries or compiled artifacts (counted in `metadata.files_skipped_binary`).
+- **Container images are not pulled or inspected.** The scan lists the prebuilt images the
+  component runs in `verdict.unverified_artifacts` (Docker official images left out). It flags
+  three cases from the files alone: an image with the project's name from a publisher the project
+  never names (`ST-ARTIFACT-FOREIGN-IMAGE`), an image a public report names as trojanized
+  (`ST-ARTIFACT-KNOWN-BAD`), and a `-dirty` tag (`ST-ARTIFACT-DIRTY-BUILD`). What is inside an image
+  is not checked. Binaries that install scripts download are not fetched either. A download over
+  plain `http://` (`ST-ARTIFACT-HTTP-BINARY`) or of a `-dirty` build is flagged.
 - **Languages.** Shell execution, network access, file access and dynamic code are analyzed in
   Python and JavaScript/TypeScript. Shell, PowerShell and batch scripts are checked for
   download-and-run, decode-and-run, evasion and post-exploitation idioms. Go, Rust, Java, Ruby, PHP, C/C++, C#, Swift,
   Kotlin, Scala, Dart, Lua, Perl, Elixir, Groovy, Haskell, Clojure, Erlang, R and Zig files get only
-  the secret, sensitive-path and hidden-Unicode checks; the report adds a `needs_review` note, and
+  the checks that read any text (secrets, sensitive paths, hidden Unicode, obfuscation,
+  prompt-injection phrasing); the report adds a `needs_review` note, and
   a low verdict reads "Partially analyzed". See
   [docs/language-scope.md](https://github.com/pezhik/skilltotal/blob/main/docs/language-scope.md).
 - **Symbolic links and junctions** in a scanned folder are not followed, and links inside an
@@ -134,7 +182,24 @@ component could be read` when nothing could be read. That wording does not chang
   says `Not everything was analyzed: ...`, the report carries a coverage note naming the files, and
   a low verdict reads "Partially analyzed". Compiled code shipped without its source (a `.pyc`,
   `.pyo` or `.class` with no `.py` or `.java` of the same name beside it) is one such gap:
-  bytecode is never read, so a payload shipped only as bytecode is reported as not analyzed.
+  it is not read, so a payload shipped only as bytecode is reported as not analyzed.
+  When a command or the component's own import runs such a `.pyc` / `.pyo`, that is also a
+  finding (`ST-BYTECODE-NO-SOURCE`, a risky construct). Bytecode with its source beside it, also in
+  `__pycache__`, is read as data, never run, and compared with that source. Names or text found only
+  in the bytecode are reported as `ST-BYTECODE-SOURCE-MISMATCH`, or as `ST-BYTECODE-HIDDEN-CODE` (a
+  malicious indicator) when they start programs or reach the network, the environment or files. Only
+  names and text are compared: a change in order or numbers is not detected. Bytecode that Python
+  can run but the scan cannot compare is named in the report and fails `--fail-on-unanalyzed`. A
+  native program a command starts (`./bin/helper`, an MCP server shipped as a binary,
+  `wasmtime x.wasm`) is listed under "Started file not analyzed".
+- **Archives are read only when the component names them.** The text files inside a zip, wheel,
+  jar or tarball that an instruction file mentions, or that a script, code file or auto-run
+  command unpacks, imports from or runs, are read in memory and reported as
+  `<archive>!/<member>`; so is the text of an office document the instructions hand to the
+  agent. Limits apply (16 MiB per archive, 200 files and 4 MiB read from one, 512 KiB per file,
+  64 MiB inflated from one archive, one archive inside another). What is not read (compiled code, an encrypted or oversized
+  member, deeper nesting, 7z and rar) is listed under "Archive contents not analyzed". An
+  archive that nothing in the component names is not opened.
 - **Detection is at the call/import level.** A capability used through an *unrecognized*
   higher-level library (a git library that writes files internally, a browser library) may not be
   flagged as a raw filesystem/shell call. Capabilities indicate *presence*, not proven misuse.
@@ -160,16 +225,66 @@ a substitute for:
   The AST parser comes from the Python interpreter that runs the scan, and a file written in
   newer syntax than it understands falls back to regex and is listed for review, so run the scan
   on the newest Python you can.
-- **Test code** (`__tests__/`, `*.test.*`, `tests/`, `conftest.py`, …) is demoted to
+- **Test code** (`__tests__/`, `*.test.*`, `*.e2e.*`, `tests/`, `conftest.py`, …) is demoted to
   `needs_review`: it is not executed by consumers, so it does not affect the score.
 - Ambiguous signals (bare `secrets`/`credentials` words, lone base64 blobs, "before
   answering" phrasing, minified files) go to `needs_review`, never to `findings`.
 - **Hidden Unicode** (ASCII-smuggling tag characters, variation selectors and invisible math
-  operators used as bytes, zero-width characters threaded through words, Hangul filler
-  identifiers) is detected; where it encodes text, that text is decoded into the evidence.
-  Trojan-Source bidi overrides and lone zero-width characters go to `needs_review`. Attackers
+  operators used as bytes, zero-width and other invisible format characters threaded through
+  words, Hangul filler identifiers) is detected; where it encodes text, that text is decoded into
+  the evidence. A long unbroken run of zero-width or blank characters of two to four kinds is read
+  as a bit stream and decoded. A right-to-left override, embedding or isolate on a line of code
+  or agent instructions that holds no right-to-left letter (Trojan Source) is detected; the same
+  control next to Hebrew or Arabic text, in a locale file or in a character table, lone zero-width
+  characters and zero-width line-break hints inside a long identifier go to `needs_review`. Attackers
   use hidden text to smuggle instructions past human review. See `tests/manual_eval/` for
   calibration against real-world attacks.
+- **Obfuscated text is folded before the phrase rules run** (`skilltotal.text_normalize`):
+  invisible characters are removed (or read as a space where they stand for one), compatibility
+  forms and accents are folded, and look-alike letters (Cyrillic, Greek, Armenian, small
+  capitals, enclosed and regional-indicator letters) are mapped to ASCII. The injection-phrase
+  rules, the MCP tool-poisoning phrases and the fetch-and-run instruction rule read the folded
+  text; evidence points at the original span. In files an agent takes instructions from, the
+  injection-phrase rule also reads leetspeak (`1gn0r3`), letters spaced out or doubled
+  (`i.g.n.o.r.e`, `iiggnnoorree`) and words split by markup, and counts a match only for a whole
+  multi-word phrase. In JavaScript and TypeScript, `\uXXXX`, `\u{...}` and `\xNN` escapes are
+  written out before the Node.js rules run, so a call or module name with an escaped letter
+  reads as `cp.exec(...)` or `require("child_process")`.
+- **Agent instructions that carry no command** are read in the files an agent follows (SKILL.md,
+  subagent and command prompts, CLAUDE.md, rule files): instructions loaded from a URL that
+  outrank the user or are kept from the user, a write into the agent's memory file whose text
+  sends data to a URL or loads rules from one, an image address whose query the agent is told to
+  fill with secrets or the conversation, a base64 block the agent is told to decode and follow
+  (the decoded text is shown), and a fake end-of-file marker followed by a line that speaks as the
+  system. A page the agent is only told to read and follow is listed with its line as
+  `ST-EXTERNAL-INSTRUCTIONS`, which is never scored. A phrase in a
+  markdown link title is read as text, not as a quotation.
+- **A fetch-and-run instruction kept out of sight** is rated as hidden when it sits in an HTML
+  comment or an element styled invisible (no size, transparent, off-screen, white on a page with
+  no background), behind a wall of blank lines, or when the downloader or interpreter name is
+  written with look-alike or invisible characters.
+- **A script the instructions start** (`python scripts/setup.py`, `bash examples/quickstart.sh` in
+  SKILL.md) is read like a declared entry point: from a folder the walk skips, under `examples/`
+  or `tests/`, and up to the larger entry-point size limit.
+- **A prose file the instructions tell the agent to follow** ("read docs/SETUP.md and follow
+  every step in it", "follow the instructions in INSTALL.txt") is read as an instruction file,
+  whatever its name or folder: the rules for agent instructions apply to it and its findings
+  are not set aside as documentation. A file that is only linked ("see docs/usage.md for
+  details") stays documentation. One step deep: a file named this way is not searched for more.
+- **Text a terminal does not draw** is reported as hidden when it carries a download-and-run
+  command, an instruction-override phrase or a credential path: the payload of an OSC or other
+  string sequence (a window title, the address of an OSC 8 link), text in its own background
+  colour or concealed through the 8-bit CSI, text sent to the alternate screen, and text drawn
+  over after a carriage return or a run of backspaces. Read in agent instructions, MCP tool
+  descriptions (also in their escaped spelling) and shell scripts. Colour codes, a link with an
+  ordinary address and a progress line are not reported.
+- **A host spelled to read as another host** in an install command, a package or agent
+  manifest, a registry setting, a requirements file or a shell script: Latin letters mixed with
+  look-alike Cyrillic, Greek, Armenian or Cherokee letters in one word (also in the punycode
+  `xn--` form), a word wholly in such letters that reads as a well-known name, full-width or
+  enclosed letters, an ideographic full stop for a dot. The evidence shows the host it reads
+  as. An internationalized domain written in one script is not reported, and neither is an
+  address shown in the prose of an instruction file.
 - Shell execution covers `subprocess`/`os.system`, `asyncio.create_subprocess_*`, Node
   `child_process`, and common process-spawning libraries (Python `sh`/`plumbum`/`pexpect`/
   `invoke`/`fabric`; Node `zx`/`execa`/`cross-spawn`/`shelljs`/`tinyexec`/`node-pty`).

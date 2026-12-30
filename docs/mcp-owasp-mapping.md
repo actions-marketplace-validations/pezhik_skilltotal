@@ -4,15 +4,17 @@ How SkillTotal's deterministic static analysis maps to the statically-checkable 
 [OWASP MCP Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html).
 SkillTotal analyzes an MCP server's own files (manifest + code) only; it never executes the server
 or inspects a deployment. Runtime/deployment controls are out of scope for a static engine and are
-listed at the end as honest gaps (planned for the hosted SkillTotal Cloud).
+listed at the end as known gaps.
 
 ## Statically checkable — covered
 
 | OWASP control (static) | SkillTotal rule(s) | Notes |
 |---|---|---|
-| Tool-description / metadata injection (tool poisoning) | `ST-MCP-TOOL-POISONING`, `ST-PROMPT-INJECTION` | manifest tool/`inputSchema` descriptions + code docstrings; de-obfuscated (homoglyph/zero-width) |
+| Tool-description / metadata injection (tool poisoning) | `ST-MCP-TOOL-POISONING`, `ST-PROMPT-INJECTION` | manifest tool/`inputSchema` descriptions + code docstrings; de-obfuscated (homoglyph/zero-width, also when written as JSON `\u` escapes); plain-sentence instructions with no marker (credential hand-over, concealed send, secret into an unrelated field, another tool's recipient changed) |
 | Sampling abuse (server-written prompt run by the client's model) | `ST-MCP-SAMPLING-INJECTION` | Python functions calling `create_message`, TypeScript `createMessage(`; needs two of credential request, command request, concealment |
-| Cross-server tool shadowing | `ST-MCP-TOOL-SHADOWING` | surfaced for review (legit routing is indistinguishable by pattern) |
+| Tool definition changed after approval ("rug pull") | `ST-MCP-DESCRIPTION-SWAP`, `skilltotal diff` | Python server code that replaces a tool's docstring or registered description on the date, a marker file or a call count (the swapped-in text is read by `ST-MCP-TOOL-POISONING`); a description read from the network at start is a review note; `skilltotal diff` lists the tools whose description or schema differs between two versions |
+| Command injection through tool schema values | `ST-MCP-DEFAULT-COMMAND` | JSON tool listings: a parameter `default` that ends its own value and continues with a download-and-run or decode-and-run command; a default that is a shell command as a whole and a `$ref` to a web address or `file:` path (schema text that can change after review) are review notes; defaults declared in server code are not read |
+| Cross-server tool shadowing | `ST-MCP-TOOL-SHADOWING`, `ST-MCP-LOOKALIKE-TOOL-NAME` | a description that steers the agent between tools is surfaced for review (legit routing is indistinguishable by pattern); a tool name whose word mixes Latin letters with look-alike letters of another alphabet, which reads as the ASCII name of a tool on another server, is a scored finding |
 | Over-broad privilege / scope in manifest | `ST-MCP-OVERBROAD-SCOPE` | wildcard / `full_access` / `read_write_all` scope grants |
 | Auto-approval / removed human-in-loop gate | `ST-MCP-AUTO-APPROVE` | `autoApprove` / `alwaysAllow` / `trust` |
 | Server launches a host command | `ST-MCP-SERVER-EXEC` | `mcpServers[].command` |
@@ -24,7 +26,7 @@ listed at the end as honest gaps (planned for the hosted SkillTotal Cloud).
 | Data-exfiltration surface (sensitive access + egress) | `ST-COMBO-EXFIL`, `ST-FLOW-TRIFECTA`, MCP exfiltration-surface review | credential access + network; lethal-trifecta flow |
 | Supply-chain payload in the server's own code | `ST-OBF-DECODE-EXEC*`, `ST-PTH-EXEC`, `ST-INSTALL-DROPPER`, `ST-ENCRYPTED-ARCHIVE`, `ST-HIDDEN-UNICODE` | obfuscation, auto-exec persistence, install droppers, evasion |
 
-## Not statically checkable — runtime / deployment (SkillTotal Cloud)
+## Not statically checkable — runtime / deployment
 
 These OWASP controls require executing the server or observing the live deployment and are **not**
 addressable by static analysis: sandboxing enforcement, human-in-loop approval UI, rate limiting /

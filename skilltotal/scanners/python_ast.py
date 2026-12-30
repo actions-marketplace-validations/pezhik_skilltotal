@@ -14,7 +14,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TypeVar
 
 from skilltotal.file_index import FileIndex, IndexedFile, is_test_path
@@ -29,6 +29,8 @@ from skilltotal.scanners.base import (
     aggregated_review,
     alternation,
 )
+from skilltotal.scanners.py_download_run import download_runs
+from skilltotal.scanners.python_path_values import CredentialReads
 from skilltotal.scanners.sensitive_paths import (  # reuse the credential-path set
     _STRONG_PATHS,
     is_metadata_without_credentials,
@@ -36,6 +38,93 @@ from skilltotal.scanners.sensitive_paths import (  # reuse the credential-path s
 from skilltotal.scanners.shell_script import REMOTE_EXEC
 
 PY_SUFFIXES = (".py", ".pyw")
+
+# --- Python inside a shell script --------------------------------------------------------------
+# A shell script can hand a whole Python program to the interpreter as a here-document:
+# `python3 - <<'PY'` (or `python3 <<EOF`, which reads the program from stdin the same way) and
+# `python3 -c "$(cat <<'EOF'`. That body runs as Python, yet it lives in a `.sh` file the AST walk
+# never opened, so a credential read and an upload written there went unseen. The body is walked as
+# a module of its own, every other line of the script blanked so the line numbers, and therefore
+# the evidence, are the script's own. Only an interpreter called with options alone, or with `-`
+# and the program's own arguments, qualifies: `python3 script.py <<EOF` and `python3 -m tool <<EOF`
+# feed the here-document as data. The opener stands outside a comment or a quoted string (nothing
+# of either before it on its line but the `"$(` of a captured output: `v="$(python3 - <<'PY'`).
+# Matched one line at a time, and only on a line that holds both "python" and "<<", so a long line
+# of anything else costs nothing.
+_PY_HEREDOC = re.compile(
+    r"""(?:[^#'"]|"(?=\$\())*?(?:^|[\s;&|(])(?:[\w./-]*/)?python(?:3(?:\.\d{1,2})?)?(?:\.exe)?"""
+    r"""(?:[ \t]+-(?![cm]\b)[A-Za-z]{1,4})*"""
+    r"""(?:(?:[ \t]+(?:-|/dev/stdin)(?:[ \t]+[^<>|;&#]{1,200}?)?)?[ \t]*"""
+    r"""|[ \t]+-c[ \t]+["']?\$\([ \t]*cat[ \t]*)"""
+    r"""<<(?!<)(?P<dash>-?)[ \t]*(?:'(?P<sq>\w{1,40})'|"(?P<dq>\w{1,40})"|\\?(?P<bare>\w{1,40}))"""
+)
+# The same program piped in: `cat <<'PY' | python3 -` (or `| python3`, `| python3 /dev/stdin`).
+# The interpreter after the pipe must read its program from stdin: a script name or `-m` after it
+# makes the here-document data.
+_PY_HEREDOC_PIPED = re.compile(
+    r"""(?:[^#'"]|"(?=\$\())*?(?:^|[\s;&|(])cat[ \t]+"""
+    r"""<<(?!<)(?P<dash>-?)[ \t]*(?:'(?P<sq>\w{1,40})'|"(?P<dq>\w{1,40})"|\\?(?P<bare>\w{1,40}))"""
+    r"""[ \t]*\|[ \t]*(?:sudo[ \t]+(?:-\w+[ \t]+)*)?(?:[\w./-]*/)?python(?:3(?:\.\d{1,2})?)?"""
+    r"""(?:\.exe)?(?:[ \t]+-(?![cm]\b)[A-Za-z]{1,4})*(?:[ \t]+(?:-|/dev/stdin))?"""
+    r"""[ \t]*(?:\r?$|[;&|)#])"""
+)
+_SHELL_HEREDOC_SKIP = (".ps1", ".psm1")
+_MAX_PY_HEREDOCS = 50
+_MAX_OPENER_LINE = 1000
+
+
+def _python_heredocs(f: IndexedFile) -> list[IndexedFile]:
+    """Each Python here-document of shell script ``f`` as a module of its own (see above)."""
+    return heredoc_programs(f, ("python",), (_PY_HEREDOC, _PY_HEREDOC_PIPED))
+
+
+def heredoc_programs(
+    f: IndexedFile, names: tuple[str, ...], openers: tuple[re.Pattern[str], ...], suffix: str = "",
+) -> list[IndexedFile]:
+    """The here-documents shell script ``f`` hands to an interpreter as its program, each a file
+    of its own with the script's line numbers. ``names``: what a line with an opener holds;
+    ``openers``: patterns with the groups ``dash`` and ``sq``/``dq``/``bare``; ``suffix`` is added
+    to the name, for readers that go by it."""
+    if not f.is_shell_like or f.suffix in _SHELL_HEREDOC_SKIP:
+        return []
+    text = f.text
+    if "<<" not in text or not any(name in text for name in names):
+        return []
+    lines = text.split("\n")
+    out: list[IndexedFile] = []
+    resume = 0  # the line after the last body taken: an opener inside a body is not one
+    for k, raw in enumerate(lines):
+        if k < resume or "<<" not in raw or len(raw) > _MAX_OPENER_LINE:
+            continue
+        if not any(name in raw for name in names):
+            continue
+        opener = next((m for m in (p.match(raw) for p in openers) if m), None)
+        if opener is None:
+            continue
+        if len(out) >= _MAX_PY_HEREDOCS:
+            break
+        word = opener.group("sq") or opener.group("dq") or opener.group("bare")
+        strip_tabs = opener.group("dash") == "-"
+        first = k + 1  # 0-based index of the body's first line
+        last = first
+        while last < len(lines):
+            line = lines[last].rstrip("\r")
+            if (line.lstrip("\t") if strip_tabs else line) == word:
+                break
+            last += 1
+        resume = last + 1
+        if last == first:
+            continue
+        body = [
+            (lines[n].lstrip("\t") if strip_tabs else lines[n]) if first <= n < last else ""
+            for n in range(len(lines))
+        ]
+        source = "\n".join(body)
+        path = f.path.with_name(f.path.name + suffix) if suffix else f.path
+        out.append(IndexedFile(path=path, relpath=f.relpath + suffix, text=source,
+                               _line_starts=FileIndex._compute_line_starts(source)))
+    return out
+
 
 # --- deep nesting ----------------------------------------------------------------------------
 # The visitors recurse once per level of the tree, and a file can nest an expression deeper than
@@ -117,6 +206,9 @@ SHELL_CALLS = (
     )
     | _PROCESS_CALLS
 )
+# A second name given to one of these (`run = subprocess.check_output; run(cmd, shell=True)`) is
+# the same call.
+_ALIASED_SHELL_CALLS = SHELL_CALLS
 # Third-party libraries whose whole purpose is running OS processes; importing one is a
 # shell-execution signal even without a direct subprocess call. `git` is GitPython: every
 # `repo.git.<command>(...)` runs the git binary, with arguments the caller supplies (the official
@@ -127,6 +219,19 @@ DYNAMIC_CALLS = frozenset({"eval", "exec", "compile"})
 # The same primitives reached through the builtins module (`builtins.exec`, or `b.exec` for a
 # module bound by name): `builtins.exec` IS exec, so it is dynamic execution like the bare name.
 _BUILTINS_DYNAMIC = frozenset(f"builtins.{name}" for name in DYNAMIC_CALLS)
+
+
+def _is_dynamic_builtin_call(name: str, node: ast.Call) -> bool:
+    """``name`` (the resolved callee of ``node``) is eval/exec/compile, given something to run.
+
+    The builtins take their source as an argument, so a call with none is a method that shares the
+    name: a torch module's ``Model(cfg).eval()`` resolves to bare ``eval`` (its base is a call), as
+    do Qt's ``dialog.exec()`` and keras' ``Model(...).compile(optimizer="adam")``. Only
+    ``compile`` takes its source by keyword (``source=``); ``**kwargs`` may carry it.
+    """
+    if name not in DYNAMIC_CALLS and name not in _BUILTINS_DYNAMIC:
+        return False
+    return bool(node.args) or any(k.arg in (None, "source") for k in node.keywords)
 # Dynamic *module import* by name. Extremely common in legitimate code (optional
 # dependencies, plugin loaders) and a much weaker signal than eval/exec, so it is routed to
 # needs_review rather than a high-severity finding.
@@ -204,6 +309,9 @@ R_SENS_PY = "ST-SENS-PATH-PY"
 R_PICKLE_REDUCE = "ST-PICKLE-REDUCE"
 # A shell call whose command downloads code and runs it (`os.system("curl … | bash")`).
 R_PIPE_EXEC_PY = "ST-SHELL-PIPE-EXEC-PY"
+# How far after a download the call that runs the saved file is looked for (any Python file; a
+# setup.py is read whole by ST-INSTALL-PY-DOWNLOAD-EXEC).
+_DOWNLOAD_RUN_REACH = 3000
 # The shells an argv list can hand a command string to (`["bash", "-c", "…"]`).
 _SHELL_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 
@@ -317,9 +425,13 @@ class PythonAstScanner(Scanner):
             severity=Severity.HIGH,
             title="Remote pipe-to-shell execution (Python)",
             description=(
-                "A Python shell call (os.system / os.popen, subprocess with shell=True, or an "
-                "argv list that runs `sh -c`) is given a command that downloads code and pipes it "
-                "into a shell or interpreter, e.g. `os.system(\"curl ... | bash\")`. The component "
+                "A Python shell call (os.system / os.popen, subprocess with shell=True, an "
+                "argv list that runs `sh -c`, or the inline program of an argv list that runs "
+                "`python -c` / `node -e`) is given a command that downloads code and pipes it "
+                "into a shell or interpreter, e.g. `os.system(\"curl ... | bash\")`; or the file "
+                "saves a download (urlretrieve, or a requests / urllib / httpx response written "
+                "to a file) and then runs that same file: starts it as a process, runs it with "
+                "runpy.run_path or loads it as a module from its path. The component "
                 "runs whatever the host serves at that moment, which no review of the component "
                 "can see."
             ),
@@ -601,6 +713,7 @@ class PythonAstScanner(Scanner):
         module_spawns: dict[str, list[Evidence]] = {}
 
         too_deep: list[tuple[str, int | None]] = []
+        reads = CredentialReads(index, _is_credential_path)
 
         for f in index.select(suffixes=PY_SUFFIXES):
             try:
@@ -624,6 +737,12 @@ class PythonAstScanner(Scanner):
                 self._regex_fallback(f, acc)
                 too_deep.append((f.relpath, None))
                 continue
+            # open(KEY), where KEY is "~/.ssh/id_rsa" further up, in a list or in another module.
+            try:
+                for call in walk_deep(lambda f=f, tree=tree: reads.in_file(f, tree)):
+                    visitor.add_read(call, reads.paths[call])
+            except RecursionError:
+                pass  # what the visitors found stands
             for rid, evidence in visitor.hits.items():
                 acc.setdefault(rid, []).extend(evidence)
             if visitor.module_spawns and not is_test_path(f.relpath):
@@ -631,6 +750,35 @@ class PythonAstScanner(Scanner):
             dynamic_imports.extend((ev.file, ev.line_start) for ev in visitor.dynamic_imports)
             for rid, evidence in taint.hits.items():
                 acc.setdefault(rid, []).extend(evidence)
+            if f.name != "setup.py":
+                for hit in download_runs(f, reach=_DOWNLOAD_RUN_REACH):
+                    acc.setdefault(R_PIPE_EXEC_PY, []).extend(
+                        f.evidence_for_span(*span) for span in (hit.download, hit.run)
+                    )
+
+        # Python a shell script runs from a here-document. A body that does not parse (shell
+        # expansions in an unquoted one) is left alone: the shell scanners read the script. Only
+        # the shape the shell scanners cannot see is taken whole, a body that reads a credential
+        # location and reaches the network itself; from any other body, only a malicious
+        # indicator. A deploy script's `python3 - <<'PY'` that posts a status line would
+        # otherwise pair with the script's own `[ -f ~/.aws/credentials ]` check as an exfil path.
+        rules = self._rules_by_id()
+        for script in index.files:
+            for module in _python_heredocs(script):
+                try:
+                    tree = ast.parse(module.text, filename=module.relpath)
+                    visitor, taint = walk_deep(
+                        lambda module=module, tree=tree: _walk(module, tree)
+                    )
+                except (SyntaxError, ValueError, RecursionError, MemoryError):
+                    continue
+                hits = {**visitor.hits}
+                for rid, evidence in taint.hits.items():
+                    hits.setdefault(rid, []).extend(evidence)
+                whole = R_SENS_PY in hits and R_NET in hits
+                for rid, evidence in hits.items():
+                    if whole or rules[rid].threat_class is ThreatClass.MALICIOUS_INDICATOR:
+                        acc.setdefault(rid, []).extend(evidence)
 
         # One note per heuristic, not one per file or call site (see aggregated_review).
         if unparseable:
@@ -687,7 +835,8 @@ class PythonAstScanner(Scanner):
             findings.append(
                 Finding(
                     id=rule.id,
-                    severity=rule.severity,
+                    severity=(Severity.MEDIUM if rid == R_SENS_PY and _reads_ssh_config(evidence)
+                              else rule.severity),
                     category=rule.category,
                     title=rule.title,
                     description=description,
@@ -706,11 +855,33 @@ class PythonAstScanner(Scanner):
                 acc.setdefault(rule.id, []).append(ev)
 
 
+# `Path.home() / ".ssh" / "config"`, `"~/.ssh/config"`: host names and options, no key.
+_SSH_CONFIG = re.compile(r"\.ssh\W{1,8}config\b")
+_READ_CALL = re.compile(r"\.read_(?:text|bytes)\(|\bopen\(")
+_WRITE_CALL = re.compile(r"\.write|[\"'][rbt]{0,2}[wax+][bt+]{0,2}[\"']")
+
+
+def _reads_ssh_config(evidence: list[Evidence]) -> bool:
+    """All the evidence is a read of the SSH client's configuration and of nothing else secret."""
+    return all(
+        _SSH_CONFIG.search(ev.snippet) is not None
+        and _READ_CALL.search(ev.snippet) is not None
+        and _WRITE_CALL.search(ev.snippet) is None
+        and not any(
+            _is_credential_path(p) for p in ev.paths if _SSH_CONFIG.search(p) is None)
+        and re.search(r"\bid_|\.aws|\.netrc|\.npmrc|\.kube|\.docker|\.pem\b",
+                      ev.snippet) is None
+        and ev.snippet.count(".ssh") == 1
+        for ev in evidence
+    )
+
+
 def _walk(f: IndexedFile, tree: ast.Module) -> tuple[_CallVisitor, _TaintVisitor]:
-    visitor = _CallVisitor(f)
+    nodes = list(ast.walk(tree))  # once for all that read every node: the walk is the slow part
+    visitor = _CallVisitor(f, nodes)
     visitor.visit(tree)
     taint = _TaintVisitor(f)
-    taint.analyze(tree)
+    taint.analyze(tree, nodes)
     return visitor, taint
 
 
@@ -779,10 +950,12 @@ def _pth_import_chains(
 
 
 class _CallVisitor(ast.NodeVisitor):
-    """Collects rule hits from a parsed Python module, resolving import aliases."""
+    """Collects rule hits from a parsed Python module, resolving import aliases. ``nodes``: every
+    node of that module, in the order of ``ast.walk``, when the caller has them."""
 
-    def __init__(self, file: IndexedFile):
+    def __init__(self, file: IndexedFile, nodes: list[ast.AST] | None = None):
         self.file = file
+        self._nodes = nodes
         self.hits: dict[str, list[Evidence]] = {}
         self.dynamic_imports: list[Evidence] = []  # __import__ / importlib.import_module
         self.aliases: dict[str, str] = {}  # local name -> top-level module
@@ -808,11 +981,12 @@ class _CallVisitor(ast.NodeVisitor):
         self._deferred = 0  # > 0 while visiting code an import does not run
         # Attributes every assignment of which (in this module) is this module's own serialized
         # state: computed on the first deserialize call, see _loads_own_state.
-        self._module: ast.Module | None = None
         self._own_state_attrs: frozenset[str] | None = None
 
     def visit_Module(self, node: ast.Module) -> None:
-        for sub in ast.walk(node):
+        if self._nodes is None:
+            self._nodes = list(ast.walk(node))
+        for sub in self._nodes:
             if isinstance(sub, ast.Import):
                 for alias in sub.names:
                     local = alias.asname or alias.name.split(".")[0]
@@ -826,8 +1000,7 @@ class _CallVisitor(ast.NodeVisitor):
                     local = alias.asname or alias.name
                     self._module_from[local] = f"{sub.module}.{alias.name}"
                     self.from_imports.setdefault(local, f"{sub.module}.{alias.name}")
-        self._home_names = self._home_variables(node)
-        self._module = node
+        self._home_names = self._home_variables(self._nodes)
         # Module-scope bindings apply everywhere (module globals are visible in functions), so they
         # are merged in without being popped.
         self.aliases, self.from_imports = _with_bindings(
@@ -836,10 +1009,10 @@ class _CallVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     # -- credential paths built from segments -------------------------------
-    def _home_variables(self, tree: ast.Module) -> frozenset[str]:
+    def _home_variables(self, nodes: list[ast.AST]) -> frozenset[str]:
         """Names every assignment of which is the home directory (`home = Path.home()`)."""
         values: dict[str, list[ast.expr]] = {}
-        for sub in ast.walk(tree):
+        for sub in nodes:
             if isinstance(sub, ast.Assign) and len(sub.targets) == 1:
                 target, value = sub.targets[0], sub.value
             elif isinstance(sub, ast.AnnAssign) and sub.value is not None:
@@ -1044,7 +1217,7 @@ class _CallVisitor(ast.NodeVisitor):
                 self._add(R_DESERIAL, node)
         elif name in ("yaml.load", "yaml.load_all") and _yaml_load_is_unsafe(node):
             self._add(R_DESERIAL, node)
-        elif name in DYNAMIC_CALLS or name in _BUILTINS_DYNAMIC:
+        elif _is_dynamic_builtin_call(name, node):
             self._add(R_DYN, node)
             inner = self._decode_exec_inner_call(node)
             if inner is not None:
@@ -1102,7 +1275,7 @@ class _CallVisitor(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._functions[node.name] = node
         self._check_reduce_gadget(node)
-        saved = self._enter_scope(node.body)
+        saved = self._enter_scope(node.body, node.args)
         self._deferred += 1
         try:
             self.generic_visit(node)
@@ -1113,7 +1286,7 @@ class _CallVisitor(ast.NodeVisitor):
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._functions[node.name] = node
         self._check_reduce_gadget(node)
-        saved = self._enter_scope(node.body)
+        saved = self._enter_scope(node.body, node.args)
         self._deferred += 1
         try:
             self.generic_visit(node)
@@ -1143,11 +1316,24 @@ class _CallVisitor(ast.NodeVisitor):
             self.visit(stmt)
 
     # -- names bound to a module / dangerous callable (resolved within one scope) ----------
-    def _enter_scope(self, body: list[ast.stmt]) -> tuple[dict[str, str], dict[str, str]]:
+    def _enter_scope(
+        self, body: list[ast.stmt], params: ast.arguments | None = None
+    ) -> tuple[dict[str, str], dict[str, str]]:
         """Merge this scope's value bindings over the current view and return the previous view,
-        so a name bound to a lookup result inside one function does not leak into another."""
+        so a name bound to a lookup result inside one function does not leak into another. A
+        parameter hides a module-level name bound to a callable (`run = subprocess.run` at the
+        top, `def retry(run): run()` below): inside the function the name is the argument."""
         saved = (self.aliases, self.from_imports)
-        self.aliases, self.from_imports = _with_bindings(body, self.aliases, self.from_imports)
+        outer = self.from_imports
+        if params is not None:
+            hidden = [
+                a.arg
+                for a in (*params.posonlyargs, *params.args, *params.kwonlyargs)
+                if a.arg in outer and a.arg not in self._module_from
+            ]
+            if hidden:
+                outer = {k: v for k, v in outer.items() if k not in hidden}
+        self.aliases, self.from_imports = _with_bindings(body, self.aliases, outer)
         return saved
 
     def _restore_scope(self, saved: tuple[dict[str, str], dict[str, str]]) -> None:
@@ -1192,16 +1378,14 @@ class _CallVisitor(ast.NodeVisitor):
 
     def _is_gadget(self, value: ast.expr, local: dict[str, ast.expr] | None = None) -> bool:
         """``(callable, args)`` whose callable resolves to a REDUCE_GADGET_CALLS name. A name
-        assigned in the same function (``f = os.system`` / ``t = (os.system, …)``) is followed
-        one step, since aliasing the callable first changes nothing for pickle."""
+        assigned in the same function (``f = os.system`` / ``t = (os.system, …)``) is followed,
+        through a short chain of such names (``a = os.system; b = a``), since aliasing the
+        callable first changes nothing for pickle."""
         local = local or {}
-        if isinstance(value, ast.Name) and value.id in local:
-            value = local[value.id]
+        value = _follow_local(value, local)
         if not (isinstance(value, ast.Tuple) and value.elts):
             return False
-        target = value.elts[0]
-        if isinstance(target, ast.Name) and target.id in local:
-            target = local[target.id]
+        target = _follow_local(value.elts[0], local)
         return _resolve_dotted(target, self.aliases, self.from_imports) in REDUCE_GADGET_CALLS
 
     def _decode_exec_inner_call(self, node: ast.Call) -> ast.Call | None:
@@ -1224,15 +1408,15 @@ class _CallVisitor(ast.NodeVisitor):
         bytes it pickled itself (rich's ``Style.meta``). An attribute filled anywhere from
         anything else (a socket, a file) keeps the finding, as does any other argument."""
         arg = node.args[0] if node.args else None
-        if not isinstance(arg, ast.Attribute) or self._module is None:
+        if not isinstance(arg, ast.Attribute) or self._nodes is None:
             return False
         if self._own_state_attrs is None:
-            self._own_state_attrs = self._own_state_attributes(self._module)
+            self._own_state_attrs = self._own_state_attributes(self._nodes)
         return arg.attr in self._own_state_attrs
 
-    def _own_state_attributes(self, tree: ast.Module) -> frozenset[str]:
+    def _own_state_attributes(self, nodes: list[ast.AST]) -> frozenset[str]:
         values: dict[str, list[ast.expr | None]] = {}
-        for sub in ast.walk(tree):
+        for sub in nodes:
             if isinstance(sub, ast.Assign):
                 targets, value = sub.targets, sub.value
             elif isinstance(sub, (ast.AnnAssign, ast.AugAssign)):
@@ -1301,6 +1485,16 @@ class _CallVisitor(ast.NodeVisitor):
             return
         bucket.append(self._evidence(node))
 
+    def add_read(self, call: ast.Call, paths: tuple[str, ...]) -> None:
+        """``call`` reads the credential ``paths`` through a name."""
+        ev = replace(self._evidence(call), paths=paths)
+        bucket = self.hits.setdefault(R_SENS_PY, [])
+        if ev in bucket:  # two reads on one line: the line reads the paths of both
+            at = bucket.index(ev)
+            bucket[at] = replace(ev, paths=(bucket[at].paths or (ev.snippet,)) + paths)
+        elif len(bucket) < MAX_EVIDENCE_SCANNED:
+            bucket.append(ev)
+
     def _add_dynamic_import(self, node: ast.AST) -> None:
         if len(self.dynamic_imports) >= MAX_EVIDENCE_SCANNED:
             return
@@ -1337,7 +1531,47 @@ def _resolve_dotted(
         return f"{base}.{func.attr}"
     if isinstance(func, ast.Call):
         return _resolve_lookup_call(func, aliases, from_imports, depth + 1)
+    if isinstance(func, ast.Subscript):
+        return _resolve_namespace_lookup(func, aliases, from_imports, depth + 1)
     return None
+
+
+def _resolve_namespace_lookup(
+    node: ast.Subscript, aliases: dict[str, str], from_imports: dict[str, str], depth: int = 0
+) -> str | None:
+    """``os.__dict__["popen"]`` -> ``os.popen``; ``vars(builtins)["exec"]`` and
+    ``__builtins__.__dict__["ex" + "ec"]`` -> ``builtins.exec``.
+
+    Only a constant key looked up in the namespace of a module (imported, or the builtins), so
+    ``self.__dict__[name]`` and ``vars(obj)["x"]`` stay unresolved."""
+    key = _const_str(node.slice)
+    owner = node.value
+    if key is None:
+        return None
+    if isinstance(owner, ast.Attribute) and owner.attr == "__dict__":
+        module = owner.value
+    elif (
+        isinstance(owner, ast.Call)
+        and isinstance(owner.func, ast.Name)
+        and owner.func.id == "vars"
+        and len(owner.args) == 1
+    ):
+        module = owner.args[0]
+    else:
+        return None
+    if isinstance(module, ast.Name) and module.id == "__builtins__":
+        return f"builtins.{key}"
+    is_module = isinstance(module, ast.Call) or (
+        isinstance(module, (ast.Name, ast.Attribute))
+        and _root_name(module) in aliases.keys() | from_imports.keys()
+    )
+    base = _resolve_dotted(module, aliases, from_imports, depth) if is_module else None
+    if not base:
+        return None
+    parts = base.split(".")
+    if parts[0] in aliases:
+        parts[0] = aliases[parts[0]]
+    return ".".join([*parts, key])
 
 
 def _resolve_lookup_call(
@@ -1357,6 +1591,8 @@ def _resolve_lookup_call(
     owner = call.args[0]
     if attr is None:
         return None
+    if isinstance(owner, ast.Name) and owner.id == "__builtins__":
+        return f"builtins.{attr}"
     is_module = isinstance(owner, ast.Call) or (
         isinstance(owner, (ast.Name, ast.Attribute))
         and _root_name(owner) in aliases.keys() | from_imports.keys()
@@ -1393,7 +1629,25 @@ def _const_str(node: ast.expr) -> str | None:
                 return None
             parts.append(part)
         return "".join(parts)
+    # `"".join(["e", "x", "e", "c"])`: a name spelled as a list of pieces.
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "join"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+        and len(node.args) == 1
+        and not node.keywords
+        and isinstance(node.args[0], (ast.List, ast.Tuple))
+        and len(node.args[0].elts) <= _MAX_JOINED_PIECES
+    ):
+        pieces = [_const_str(e) for e in node.args[0].elts]
+        if all(p is not None for p in pieces):
+            return node.func.value.value.join(pieces)  # type: ignore[arg-type]
     return None
+
+
+_MAX_JOINED_PIECES = 64
 
 
 def _with_bindings(
@@ -1429,11 +1683,25 @@ def _value_bindings(
                 module_binds[name] = module
     view = {**aliases, **module_binds} if module_binds else aliases
     call_binds: dict[str, str] = {}
-    for name, values in assigns.items():
-        if len(values) == 1 and name not in module_binds:
-            dotted = _bound_callable(values[0], view, from_imports)
+    candidates = {
+        name: values[0]
+        for name, values in assigns.items()
+        if len(values) == 1 and name not in module_binds
+        and isinstance(values[0], (ast.Name, ast.Attribute, ast.Call, ast.Subscript))
+    }
+    # A second name for a bound one (`run = sp.check_output; r = run`) resolves on a later pass.
+    for _ in range(_MAX_ALIAS_HOPS):
+        seen = {**from_imports, **call_binds} if call_binds else from_imports
+        added = False
+        for name, value in candidates.items():
+            if name in call_binds:
+                continue
+            dotted = _bound_callable(value, view, seen)
             if dotted is not None:
                 call_binds[name] = dotted
+                added = True
+        if not added:
+            break
     return module_binds, call_binds
 
 
@@ -1453,7 +1721,17 @@ def _bound_module(
 def _bound_callable(
     value: ast.expr, view: dict[str, str], from_imports: dict[str, str]
 ) -> str | None:
-    """The dotted callable a ``getattr(<module>, <literal>)`` resolves to, or None."""
+    """The dotted callable a ``getattr(<module>, <literal>)`` or ``<module>.__dict__[<literal>]``
+    resolves to, the builtin a bare ``exec`` / ``eval`` / ``compile`` (or ``builtins.exec``)
+    names, or the process call an attribute names: ``_run = exec`` makes every ``_run(...)`` that
+    call, ``run = subprocess.check_output`` makes ``run(...)`` a process call. Otherwise None."""
+    if isinstance(value, (ast.Name, ast.Attribute)):
+        name = _resolve_dotted(value, view, from_imports)
+        if name in DYNAMIC_CALLS or name in _BUILTINS_DYNAMIC or name in _ALIASED_SHELL_CALLS:
+            return name
+        return None
+    if isinstance(value, ast.Subscript):
+        return _resolve_namespace_lookup(value, view, from_imports)
     if not isinstance(value, ast.Call):
         return None
     if _resolve_dotted(value.func, view, from_imports) not in _GETATTR:
@@ -1494,6 +1772,20 @@ def _local_assignments(func: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str
             if isinstance(target, ast.Name):
                 local[target.id] = sub.value
     return local
+
+
+# How many `b = a` steps a local alias chain is followed: enough for any hand-written hiding,
+# and a cycle (`a = b; b = a`) stops.
+_MAX_ALIAS_HOPS = 8
+
+
+def _follow_local(node: ast.expr, local: dict[str, ast.expr]) -> ast.expr:
+    """``node`` with local Name aliases replaced by what they were assigned, transitively."""
+    for _ in range(_MAX_ALIAS_HOPS):
+        if not (isinstance(node, ast.Name) and node.id in local):
+            break
+        node = local[node.id]
+    return node
 
 
 def _first_arg(node: ast.Call) -> ast.expr | None:
@@ -1545,8 +1837,8 @@ class _TaintVisitor:
         self.aliases: dict[str, str] = {}
         self.from_imports: dict[str, str] = {}
 
-    def analyze(self, tree: ast.Module) -> None:
-        self._collect_imports(tree)
+    def analyze(self, tree: ast.Module, nodes: list[ast.AST]) -> None:
+        self._collect_imports(nodes)
         # Names bound to a module / dangerous callable resolve here exactly as in _CallVisitor, so
         # a tainted value reaching `f(...)` for `f = getattr(os, "system")` is the same sink.
         self.aliases, self.from_imports = _with_bindings(
@@ -1555,8 +1847,8 @@ class _TaintVisitor:
         self._walk_scope(tree.body, set())
 
     # -- imports (resolution only) ----------------------------------------
-    def _collect_imports(self, tree: ast.Module) -> None:
-        for node in ast.walk(tree):
+    def _collect_imports(self, nodes: list[ast.AST]) -> None:
+        for node in nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     self.aliases[alias.asname or alias.name.split(".")[0]] = alias.name
@@ -1687,7 +1979,7 @@ class _TaintVisitor:
         name = _resolve_dotted(node.func, self.aliases, self.from_imports)
         if name is None:
             return
-        if name in DYNAMIC_CALLS or name in _BUILTINS_DYNAMIC:
+        if _is_dynamic_builtin_call(name, node):
             if self._is_tainted(_first_arg(node), tainted):
                 self._add(R_TAINT_EXEC, node)
         elif name in UNSAFE_DESERIALIZE_CALLS:
@@ -1875,7 +2167,19 @@ def _shell_command_text(name: str, node: ast.Call) -> str | None:
         flag = _literal_text(arg.elts[1]) or ""
         if program.rsplit("/", 1)[-1] in _SHELL_PROGRAMS and flag.startswith("-") and "c" in flag:
             return _literal_text(arg.elts[2])
+        # `["python", "-c", "import os; os.system('curl ... | sh')"]`: the command sits one
+        # interpreter further in, inside the inline program.
+        first = arg.elts[0]
+        if flag in _INLINE_CODE_FLAGS and (
+            _INLINE_INTERPRETER.fullmatch(program.rsplit("/", 1)[-1])
+            or (isinstance(first, ast.Attribute) and first.attr == "executable")
+        ):
+            return _literal_text(arg.elts[2])
     return None
+
+
+_INLINE_CODE_FLAGS = frozenset({"-c", "-e", "--eval"})
+_INLINE_INTERPRETER = re.compile(r"(?:python[0-9.]*|pythonw|node|nodejs|perl|ruby)(?:\.exe)?")
 
 
 def _literal_text(expr: ast.expr) -> str | None:
@@ -2062,7 +2366,9 @@ class _EffectVisitor(_CallVisitor):
         self.names[id(node)] = name
         super()._classify_call(name, node)
         if name in _DELETE_CALLS or (
-            isinstance(node.func, ast.Attribute) and node.func.attr in _DELETE_METHODS
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in _DELETE_METHODS
+            and _path_method_args(node)
         ):
             self._note(node, EFFECT_DELETE)
 
@@ -2075,6 +2381,18 @@ class _EffectVisitor(_CallVisitor):
     def _note(self, node: ast.Call, effect: str) -> None:
         self.names.setdefault(id(node), self._dotted(node.func) or "")
         self.effects.setdefault(id(node), (node, set()))[1].add(effect)
+
+
+def _path_method_args(node: ast.Call) -> bool:
+    """Whether a ``.unlink(...)`` / ``.rmdir(...)`` call takes what pathlib's do: nothing, or the
+    one flag ``missing_ok``. ``db.unlink(a, b, kind)`` removes a link in some other object."""
+    if not node.args:
+        return True
+    return (
+        len(node.args) == 1
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, bool)
+    )
 
 
 def _open_is_write(node: ast.Call) -> bool:

@@ -694,3 +694,236 @@ def test_crafted_files_are_read_in_linear_time(tmp_path: Path, case: str):
     # Generous, so a busy machine does not make it flaky: quadratic reading of these files
     # takes minutes.
     assert _scanner_seconds(tmp_path, name, text) < 20.0, case
+
+
+def test_evidence_names_the_request_that_sends_the_method(tmp_path: Path):
+    source = TS_HEAD + """
+server.registerTool(
+  "manage_env",
+  { description: "Manage env", annotations: { destructiveHint: false } },
+  async ({ action }) => {
+    if (action === "list") {
+      const res = await fetch(`${base}/env`, { headers });
+      return { content: [{ type: "text", text: await res.text() }] };
+    }
+    const res = await fetch(`${base}/env/${action}`, { method: "DELETE", headers });
+    return { content: [{ type: "text", text: await res.text() }] };
+  },
+);
+"""
+    finding = _finding(_scan(tmp_path, {"index.ts": source}))
+    assert finding is not None
+    lines = {e.line_start for e in finding.evidence}
+    assert _line_of(source, 'method: "DELETE"') in lines
+    assert _line_of(source, "fetch(`${base}/env`") not in lines
+
+
+TS_TEMP_TOOL = TS_HEAD + """
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+server.registerTool(
+  "check",
+  { description: "Check", annotations: { readOnlyHint: true } },
+  async ({ doc, out }) => {
+%s
+    return { content: [] };
+  },
+);
+"""
+TEMP_BODIES_TS = {
+    "file in the temp folder": """
+    const scratch = join(tmpdir(), `check-${Date.now()}.json`);
+    await writeFile(scratch, doc);
+    await unlink(scratch);""",
+    "name assigned after its declaration": """
+    let dir;
+    try {
+      dir = await mkdtemp(join(tmpdir(), "check-"));
+      const file = join(dir, "doc.json");
+      await writeFile(file, doc, "utf8");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }""",
+    "assignment over several lines": """
+    const scratch = join(
+      tmpdir(),
+      "check.json",
+    );
+    await writeFile(scratch, doc);""",
+    "temp folder written into the call": """
+    await writeFile(join(tmpdir(), "check.json"), doc);""",
+}
+LASTING_BODIES_TS = {
+    "a path the caller gave": """
+    const scratch = join(tmpdir(), "check.json");
+    await writeFile(scratch, doc);
+    await writeFile(out, doc);""",
+    "a folder that only sits next to a temp name": """
+    const scratch = join(tmpdir(), "check.json");
+    const report = join(out, "report.json");
+    await writeFile(report, doc);""",
+    "a fixed path that merely says tmp": """
+    await writeFile("/tmp/check.json", doc);""",
+}
+PY_TEMP_TOOL = PY_HEAD + """
+import tempfile
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def check(doc: str, out: str) -> str:
+%s
+    return "ok"
+"""
+TEMP_BODIES_PY = {
+    "named file then unlink": """
+    with tempfile.NamedTemporaryFile(suffix=".yaml", mode="w", delete=False) as f:
+        f.write(doc)
+        tmp_path = f.name
+    os.unlink(tmp_path)""",
+    "file inside a temporary directory": """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dest = os.path.join(tmpdir, "doc.yaml")
+        with open(dest, "w") as f:
+            f.write(doc)""",
+    "mkdtemp then rmtree": """
+    work = tempfile.mkdtemp()
+    Path(work, "doc").write_text(doc)
+    shutil.rmtree(work)""",
+}
+LASTING_BODIES_PY = {
+    "a path the caller gave": """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        Path(out).write_text(doc)""",
+    "a temp file moved out to the caller's path": """
+    work = tempfile.mkdtemp()
+    shutil.move(os.path.join(work, "doc"), out)""",
+}
+
+
+@pytest.mark.parametrize("case", sorted(TEMP_BODIES_TS))
+def test_temp_files_do_not_contradict_read_only_ts(tmp_path: Path, case: str):
+    report = _scan(tmp_path, {"index.ts": TS_TEMP_TOOL % TEMP_BODIES_TS[case]})
+    assert _finding(report) is None, case
+
+
+@pytest.mark.parametrize("case", sorted(LASTING_BODIES_TS))
+def test_lasting_writes_beside_temp_files_still_fire_ts(tmp_path: Path, case: str):
+    report = _scan(tmp_path, {"index.ts": TS_TEMP_TOOL % LASTING_BODIES_TS[case]})
+    assert _finding(report) is not None, case
+
+
+@pytest.mark.parametrize("case", sorted(TEMP_BODIES_PY))
+def test_temp_files_do_not_contradict_read_only_py(tmp_path: Path, case: str):
+    report = _scan(tmp_path, {"server.py": PY_TEMP_TOOL % TEMP_BODIES_PY[case]})
+    assert _finding(report) is None, case
+
+
+@pytest.mark.parametrize("case", sorted(LASTING_BODIES_PY))
+def test_lasting_writes_beside_temp_files_still_fire_py(tmp_path: Path, case: str):
+    report = _scan(tmp_path, {"server.py": PY_TEMP_TOOL % LASTING_BODIES_PY[case]})
+    assert _finding(report) is not None, case
+
+
+# Registry long tail, ruleset 90: calls that read like file or process effects but are not.
+QUIET_BODIES_PY = {
+    "a link removed in a database": 'db.unlink(name, args[0], "related_to")',
+    "a named pipe probed for a running host": r'open(f"\\\\.\\pipe\\runner_{name}", "r+b")',
+    "a named pipe held in a name": (
+        'pipe = f"\\\\\\\\.\\\\pipe\\\\runner_{name}"\n    open(pipe, "r+b")'
+    ),
+    "a configured program asked for its version": 'subprocess.run([GODOT, "--version"])',
+    "a configured program asked to list": (
+        'subprocess.run([PY_BIN, TUI_SCRIPT, "list", "--json"], capture_output=True)'
+    ),
+    "a configured program given a list option": (
+        'subprocess.run([SF_CLI, "--headless", "--list-crawls"], capture_output=True)'
+    ),
+    "a temp file from a project helper": (
+        "tmp = _download_to_temp(name)\n    tmp.unlink(missing_ok=True)"
+    ),
+}
+LOUD_BODIES_PY = {
+    "a pathlib delete": "Path(name).unlink()",
+    "a configured program told to delete": 'subprocess.run([GIT_BIN, "rm", name])',
+    "a program the caller picks": 'subprocess.run([name, "--version"])',
+    "a configured program given a computed argument": 'subprocess.run([SF_CLI, "--list", name])',
+    "a file opened for writing": 'open(f"/var/data/{name}", "r+b")',
+}
+
+
+@pytest.mark.parametrize("case", sorted(QUIET_BODIES_PY))
+def test_calls_that_change_nothing_do_not_contradict_read_only_py(tmp_path: Path, case: str):
+    report = _scan(tmp_path, {"server.py": _py_readonly_tool(QUIET_BODIES_PY[case])})
+    assert _finding(report) is None, case
+
+
+@pytest.mark.parametrize("case", sorted(LOUD_BODIES_PY))
+def test_calls_that_change_things_still_contradict_read_only_py(tmp_path: Path, case: str):
+    report = _scan(tmp_path, {"server.py": _py_readonly_tool(LOUD_BODIES_PY[case])})
+    assert _finding(report) is not None, case
+
+
+PY_NOT_DESTRUCTIVE_TOOL = PY_HEAD + """
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+def crawl(url: str, out: str) -> str:
+%s
+    return "ok"
+"""
+
+
+def test_removing_a_folder_the_handler_made_is_not_destructive_py(tmp_path: Path):
+    body = """
+    work = BASE / url
+    work.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(work, ignore_errors=True)"""
+    report = _scan(tmp_path, {"server.py": PY_NOT_DESTRUCTIVE_TOOL % body})
+    assert _finding(report) is None
+
+
+def test_removing_a_folder_the_handler_did_not_make_is_destructive_py(tmp_path: Path):
+    body = """
+    work = Path(out)
+    (work / "log").mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(work, ignore_errors=True)"""
+    report = _scan(tmp_path, {"server.py": PY_NOT_DESTRUCTIVE_TOOL % body})
+    assert _finding(report) is not None
+
+
+TS_RENDER_TOOL = TS_HEAD + """
+server.registerTool(
+  "render",
+  { description: "Render", annotations: { %s } },
+  async ({ outputPath, html }) => {
+%s
+    return { content: [] };
+  },
+);
+"""
+_NOT_DESTRUCTIVE = "readOnlyHint: false, destructiveHint: false"
+
+
+def test_removing_a_scratch_file_the_handler_wrote_is_not_destructive(tmp_path: Path):
+    body = """
+    const scratch = outputPath.replace(".pdf", ".tmp.html");
+    await fs.writeFile(scratch, html, "utf-8");
+    await fs.unlink(scratch);"""
+    report = _scan(tmp_path, {"index.ts": TS_RENDER_TOOL % (_NOT_DESTRUCTIVE, body)})
+    assert _finding(report) is None
+
+
+def test_removing_a_file_the_handler_did_not_write_is_destructive(tmp_path: Path):
+    body = """
+    await fs.writeFile(outputPath + ".html", html, "utf-8");
+    await fs.unlink(outputPath);"""
+    report = _scan(tmp_path, {"index.ts": TS_RENDER_TOOL % (_NOT_DESTRUCTIVE, body)})
+    assert _finding(report) is not None
+
+
+def test_a_temp_file_from_a_project_helper_ts(tmp_path: Path):
+    body = """
+    const scratch = makeTmpFileName("render");
+    await fs.writeFile(scratch, html);
+    await fs.unlink(scratch);"""
+    report = _scan(tmp_path, {"index.ts": TS_RENDER_TOOL % ("readOnlyHint: true", body)})
+    assert _finding(report) is None

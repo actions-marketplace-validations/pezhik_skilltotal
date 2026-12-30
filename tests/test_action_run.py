@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess  # nosec B404 - runs the action's own step script with bash
+import sys
 from pathlib import Path
 
 import pytest
@@ -153,6 +154,23 @@ def test_exclude_and_fail_on_score_inputs(tmp_path):
     assert _run(ws, tmp_path, fail_on="none", fail_on_score="1")[0]["gate-exit"] == "2"
 
 
+def test_the_baseline_category_and_unanalyzed_inputs_reach_the_scan(tmp_path):
+    ws = _workspace(tmp_path)
+    subprocess.run(  # nosec B603 - this checkout's CLI on the made-up workspace
+        [sys.executable, "-m", "skilltotal", "scan", ".", "--write-baseline", "known.json"],
+        cwd=ws, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, timeout=600,
+        check=True)
+    outputs, _ = _run(ws, tmp_path, baseline="known.json", sarif_category="nightly")
+    assert outputs["gate-exit"] == "0"  # the finding is known
+    run = json.loads((ws / "skilltotal.sarif").read_text(encoding="utf-8"))["runs"][0]
+    assert run["automationDetails"] == {"id": "nightly/"}
+
+    (ws / "fx-high" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "helper.pyc").write_bytes(importlib.util.MAGIC_NUMBER + b"\x00" * 60)
+    assert _run(ws, tmp_path)[0]["gate-exit"] == "0"
+    assert _run(ws, tmp_path, fail_on_unanalyzed="true")[0]["gate-exit"] == "2"
+
+
 def test_a_sarif_file_in_a_folder_that_does_not_exist_is_written(tmp_path):
     ws = _workspace(tmp_path)
     outputs, log = _run(ws, tmp_path, source="fx-high", sarif_file="out/reports/st.sarif")
@@ -260,6 +278,24 @@ def test_the_summary_and_the_comment_name_the_applied_config(tmp_path):
     assert "**Config:**" not in (tmp_path / "skilltotal-comment.md").read_text(encoding="utf-8")
 
 
+def test_the_summary_and_the_log_name_what_the_config_hides(tmp_path):
+    ws = _workspace(tmp_path)
+    (ws / ".skilltotal.toml").write_text('exclude = ["fx-high/*"]\n', encoding="utf-8")
+    outputs, log = _run(ws, tmp_path)
+    assert outputs["gate-exit"] == "0"  # the gate stays the applied config's
+    assert "Hidden by the config: 1 finding(s), not counted in the score or the gate" in log
+    for name in ("step_summary.md", "skilltotal-comment.md"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        assert "**Hidden by the config:** 1 finding(s)" in text
+        assert "- ` ST-DESERIALIZE-PY ` (high) ` fx-high/app.py:2 `" in text
+        assert "No significant risks" not in text and "🟢" not in text
+    # A config that hides nothing leaves the summary as it was.
+    (ws / ".skilltotal.toml").write_text('fail_on = "critical"\n', encoding="utf-8")
+    (tmp_path / "step_summary.md").unlink()
+    _run(ws, tmp_path)
+    assert "Hidden" not in (tmp_path / "step_summary.md").read_text(encoding="utf-8")
+
+
 def test_an_issue_reference_in_escaped_text_is_not_a_link(tmp_path):
     ws = _workspace(tmp_path)
     _run(ws, tmp_path, source="fx-high", config="missing#12 GH-7.toml")
@@ -311,3 +347,60 @@ def test_a_sarif_folder_that_is_a_link_is_refused(tmp_path):
     assert (outside / "st.sarif").read_text(encoding="utf-8") == "keep me"
     assert ("reports is a symbolic link or junction; refusing to write the SARIF report"
             in _after_resume(log))
+
+
+def test_credentials_in_the_source_address_stay_out_of_the_log_and_the_comment(tmp_path):
+    ws = _workspace(tmp_path)
+    token = "tok" + "en-value-123"
+    outputs, log = _run(ws, tmp_path, source=f"https://bot:{token}@127.0.0.1:9/team/app.git")
+    assert outputs["gate-exit"] == "1"
+    assert "127.0.0.1:9/team/app.git" in log
+    written = [tmp_path / "step_summary.md", tmp_path / "skilltotal-comment.md"]
+    shown = log + "".join(f.read_text(encoding="utf-8") for f in written if f.exists())
+    assert "127.0.0.1" in written[0].read_text(encoding="utf-8")
+    assert token not in shown
+
+
+@pytest.mark.parametrize("name", ["skilltotal.sarif", "tools/skilltotal.sarif"])
+def test_a_file_named_like_the_sarif_report_is_scanned(tmp_path, name):
+    ws = tmp_path / "ws"
+    (ws / "tools").mkdir(parents=True)
+    (ws / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / name).write_text("import base64\nexec(base64.b64decode(P))\n", encoding="utf-8")
+    outputs, log = _run(ws, tmp_path)
+    assert outputs["gate-exit"] == "2"
+    assert outputs["verdict"] == "malicious"
+
+
+def test_the_reports_of_earlier_runs_are_not_read_as_the_component(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "app").mkdir(parents=True)
+    (ws / "app" / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    # The first run gives the report a category, the second reads it.
+    first, _ = _run(ws, tmp_path, source="app", sarif_file="app/one.sarif")
+    second, _ = _run(ws, tmp_path, sarif_file="two.sarif")
+    third, _ = _run(ws, tmp_path, sarif_file="two.sarif")
+    assert [o["risk-score"] for o in (first, second, third)] == ["0", "0", "0"]
+
+
+@pytest.mark.parametrize("source", ["--help", "--version", "-", "--config=x"])
+def test_a_source_that_reads_as_an_option_fails_the_step(tmp_path, source):
+    ws = _workspace(tmp_path)
+    outputs, log = _run(ws, tmp_path, source=source)
+    assert outputs["gate-exit"] == "1"
+    assert "source input is not valid" in outputs["scan-error"]
+    assert f"::error::source must not start with '-' (got '{source}')" in _after_resume(log)
+
+
+def test_a_scan_that_exits_0_without_a_report_fails_the_step(tmp_path):
+    # `version` runs the `skilltotal` on PATH: here one that says nothing and exits 0.
+    ws = _workspace(tmp_path)
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "skilltotal").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="\n")
+    (fake / "skilltotal").chmod(0o755)
+    outputs, _ = _run(ws, tmp_path, {"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"},
+                      version="99.0.0")
+    assert outputs["gate-exit"] == "1"
+    assert outputs["scan-error"] == "the scan ended without writing its JSON report"
+    assert outputs["sarif-written"] == "false"

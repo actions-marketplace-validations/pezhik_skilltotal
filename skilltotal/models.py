@@ -12,9 +12,27 @@ evidence".
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
+
+_HALF_PAIR = re.compile("[\ud800-\udfff]")
+
+
+def writable(value: Any) -> Any:
+    """``value`` with half a surrogate pair in any of its strings shown as ``<U+D800>``.
+
+    JSON and source code can spell one, and a file name that is not valid UTF-8 holds one. It has
+    no UTF-8 form, so a report with it in a tool name or a path could not be written at all.
+    """
+    if isinstance(value, str):
+        return _HALF_PAIR.sub(lambda m: f"<U+{ord(m.group()):04X}>", value)
+    if isinstance(value, dict):
+        return {writable(k): writable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [writable(v) for v in value]
+    return value
 
 
 class Severity(str, Enum):
@@ -123,6 +141,9 @@ class Evidence:
     # construct from a pattern that merely appears inside a Python string literal or comment.
     # None when the evidence did not come from a regex match (e.g. AST/JSON anchored).
     match_offset: int | None = field(default=None, compare=False)
+    # The paths the line reads through a name (`open(KEY)`), when a rule worked them out: the
+    # snippet does not show them. Internal only, like ``match_offset``.
+    paths: tuple[str, ...] = field(default=(), compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -181,10 +202,19 @@ UNANALYZED_INSTALL_SCRIPT = "Install script not analyzed"
 # guard keys on it too: a scan that read nothing vouches for nothing.
 NOTHING_READ = "Nothing in this component could be read"
 
-# The needs_review title for code the component loads by a literal path from a folder the walk
+# The needs_review title for code the component loads from a folder the walk
 # skips (`require("./vendor/x.js")`) that could not be read (too large, unreadable): it runs, and
 # nothing in it was checked.
 UNANALYZED_LOADED_CODE = "Code loaded from a skipped folder not analyzed"
+
+# The needs_review title for JavaScript built so that following its values takes far too long: the
+# rules for code that is unpacked and run looked at a part of it. A low verdict says so, since
+# padding a file must not switch a rule off in silence.
+UNFOLLOWED_CODE = "Code not followed to the end"
+
+# The needs_review title for packages committed in an agent component's node_modules that no
+# manifest or lockfile declares, with code past the limits of the scan. Nothing vouches for them.
+UNREAD_PACKAGES = "Bundled packages not read in full"
 
 # The needs_review title naming the folders the walk passed over (dependencies, vendored code,
 # virtual environments, a repository's build output). Informational: such folders are expected in
@@ -201,12 +231,47 @@ OWN_OUTPUTS_SKIPPED = "SkillTotal output files not analyzed"
 # to every scanner that reads source; the note makes it a gap the gate and the hook see.
 COMPILED_WITHOUT_SOURCE = "Compiled code shipped without source"
 
+# The needs_review title for Python bytecode that Python would run in place of the source beside it
+# and that could not be compared with that source.
+BYTECODE_NOT_COMPARED = "Python bytecode not compared with its source"
+
+# The needs_review title for an archive the component unpacks, imports from or hands to the agent
+# in which something was not read (compiled code, an encrypted or oversized member, an archive
+# nested too deep, a format that is not read). Its text members were read; the rest runs unseen.
+UNANALYZED_ARCHIVE = "Archive contents not analyzed"
+
+# The needs_review title for files whose content is in the source and was not in the copy that was
+# scanned: names that are one file on this system (`Setup.sh`, `setup.sh`), a staged object that
+# is missing, a name the system cannot store.
+LOST_FILES = "Files missing from the scanned copy"
+
+# The needs_review titles for what git leaves out of a checkout: the content of a submodule, and a
+# file kept in Git LFS, of which the repository holds a pointer.
+SUBMODULES_NOT_FETCHED = "Git submodules not analyzed"
+LFS_NOT_FETCHED = "Git LFS files not analyzed"
+
+# The needs_review titles for a declared entry point over the size limit, and for a walk of the
+# files the component's commands start or name that stopped at a bound.
+ENTRY_POINT_TOO_LARGE = "Entry point too large to analyze"
+COMMAND_FILES_NOT_ALL_READ = "Files named by commands not all read"
+ACTION_CODE_NOT_READ = "A GitHub Action's own code was not read"
+UNPARSEABLE_MANIFEST = "Unparseable manifest or agent settings"
+
 # The needs_review titles that say a file, or a part of one, was not analyzed: what
 # `scan --fail-on-unanalyzed` fails on. Every other note is a signal to read, not a gap in the scan.
 UNANALYZED_TITLES = frozenset({
     UNANALYZED_INSTALL_SCRIPT,
     NOTHING_READ,
     COMPILED_WITHOUT_SOURCE,
+    BYTECODE_NOT_COMPARED,
+    UNANALYZED_ARCHIVE,
+    LOST_FILES,
+    SUBMODULES_NOT_FETCHED,
+    LFS_NOT_FETCHED,
+    ENTRY_POINT_TOO_LARGE,
+    COMMAND_FILES_NOT_ALL_READ,
+    ACTION_CODE_NOT_READ,
+    UNPARSEABLE_MANIFEST,
     "Files could not be read",
     "Files too large to analyze",
     "Links not followed",
@@ -217,6 +282,9 @@ UNANALYZED_TITLES = frozenset({
     "Unparseable potential MCP manifest",
     "Deeply nested JSON partly analyzed",
     UNANALYZED_LOADED_CODE,
+    UNFOLLOWED_CODE,
+    UNREAD_PACKAGES,
+    "Started file not analyzed",
     "MCP server bundle not analyzed",
     "Frontmatter partly analyzed",
     "Environment sends partly analyzed",
@@ -266,6 +334,14 @@ class Component:
     # and analyzed. Lets consumers deep-link evidence to the published artifact (e.g.
     # PyPI files.pythonhosted.org URL -> inspector.pypi.io). None for git/local sources.
     download_url: str | None = None
+    # SHA-256 of the archive that was scanned, as downloaded or as given, so that anyone can check
+    # that a file they hold is the file this report is about. None when no single archive was read
+    # whole: a folder, a git source (its commit names the content), an extension read in part.
+    artifact_sha256: str | None = None
+    # The scanned folder is the top of a downloaded archive that holds more there than one folder,
+    # so the package's own files may sit one folder down (FileIndex.registry_release_of). How the
+    # archive was unpacked, not what the component is: left out of the report.
+    archive_top: bool = field(default=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -274,6 +350,7 @@ class Component:
             "source": self.source,
             "version": self.version,
             "download_url": self.download_url,
+            "artifact_sha256": self.artifact_sha256,
         }
 
 
@@ -298,7 +375,7 @@ class Report:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        return writable({
             "component": self.component.to_dict(),
             "risk_score": self.risk_score,
             "risk_level": self.risk_level.value,
@@ -312,4 +389,4 @@ class Report:
             "findings": [f.to_dict() for f in self.findings],
             "needs_review": [n.to_dict() for n in self.needs_review],
             "metadata": self.metadata,
-        }
+        })

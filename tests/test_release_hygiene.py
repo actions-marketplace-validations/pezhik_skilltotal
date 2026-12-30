@@ -39,6 +39,26 @@ def test_readme_documents_pypi_install():
     assert "pip install skilltotal" in text
 
 
+def test_the_quick_start_works_with_python_alone():
+    # pipx is absent on many machines, and its folder is often not on PATH: the first commands a
+    # newcomer copies must need nothing but Python, on each system, and name the program's path.
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    quick = text.split("## Quick start", 1)[1].split("**Check what", 1)[0]
+    blocks = re.findall(r"```(?:bash|powershell)\n(.*?)```", quick, re.DOTALL)
+    assert len(blocks) == 2
+    # On Windows pip runs through python.exe: Smart App Control may refuse the launcher pip.exe.
+    for block, folder, pip in zip(blocks, ("/bin/", "\\Scripts\\"), ("pip", "python -m pip"),
+                                  strict=True):
+        assert " -m venv " in block.splitlines()[0]
+        assert f"{folder}{pip} install skilltotal" in block
+        assert f"{folder}skilltotal scan " in block
+    # The way out when it refuses skilltotal.exe; without -P the current folder could be imported.
+    assert "\\Scripts\\python -P -m skilltotal scan " in quick
+    assert "python -m skilltotal" not in quick
+    install = text.split("## Install", 1)[1].split("\n## ", 1)[0]
+    assert "pipx ensurepath" in install and "uv tool install skilltotal" in install
+
+
 def test_documented_action_pins_match_the_current_version():
     """Every copy-pasteable `uses: .../skilltotal@vX` pin must point at the version being released.
 
@@ -116,6 +136,28 @@ def test_efficacy_report_is_regenerated_for_this_release():
     readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
     counts = f"{report['positives']} malicious and {report['negatives']} benign samples"
     assert counts in readme, f"README must quote the efficacy report's sample counts: {counts!r}"
+
+
+def test_ruleset_date_is_the_release_day_of_the_current_ruleset():
+    """The CLI tells a person when the installed rules are more than 90 days old, from
+    `RULESET_DATE`. A date left behind by a ruleset bump would make every fresh install say its
+    rules are old, so the RULES_CHANGELOG entry of the current ruleset states the same day."""
+    import datetime
+
+    released = datetime.date.fromisoformat(skilltotal.RULESET_DATE)  # raises on a bad date
+    # One day of slack: the constant is a UTC day and a release can be cut east of it.
+    assert released <= datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(
+        days=1), f"RULESET_DATE {skilltotal.RULESET_DATE} is in the future"
+    text = (ROOT / "RULES_CHANGELOG.md").read_text(encoding="utf-8")
+    entry = re.search(rf"^## ruleset {skilltotal.RULESET_VERSION}\b[^\n]*\n(.*?)(?=^## |\Z)", text,
+                      flags=re.M | re.S)
+    assert entry, f"RULES_CHANGELOG.md has no entry for ruleset {skilltotal.RULESET_VERSION}"
+    dates = re.findall(r"^Released (\d{4}-\d{2}-\d{2})\.$", entry.group(1), flags=re.M)
+    assert dates == [skilltotal.RULESET_DATE], (
+        f"the RULES_CHANGELOG.md entry for ruleset {skilltotal.RULESET_VERSION} must carry one "
+        f"line `Released YYYY-MM-DD.` equal to RULESET_DATE ({skilltotal.RULESET_DATE}) in "
+        f"skilltotal/__init__.py; found {dates}. Set both to the release day."
+    )
 
 
 def test_schema_id_matches_report_schema_version():
@@ -212,4 +254,35 @@ def test_the_engine_has_no_runtime_dependencies():
                 if name.split(".")[0] not in allowed:
                     offenders.append(f"{path.relative_to(ROOT)}:{node.lineno} imports {name}")
     assert not offenders, "the engine must import only the standard library: " + "; ".join(
+        offenders)
+
+
+# A Windows or Git-Bash home folder: a drive letter, a colon and the Users folder, or the same
+# under Git-Bash's /<drive>/ root. A sample path in a test or fixture uses another root, so no
+# machine's home folder ends up in the public repository.
+_HOME_PATH_RE = re.compile(r"[A-Za-z]:[\\/]+[Uu]sers|/[A-Za-z]/[Uu]sers/")
+
+
+def test_no_tracked_file_names_a_windows_home_folder():
+    import shutil
+    import subprocess
+
+    git = shutil.which("git")
+    if git is None or not (ROOT / ".git").exists():
+        return  # an unpacked sdist: nothing tracked to check
+    listed = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+        [git, "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True)
+    offenders: list[str] = []
+    for name in listed.stdout.decode("utf-8").split("\0"):
+        path = ROOT / name
+        if not name or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue  # binary or unreadable: not a text sample
+        for number, line in enumerate(text.splitlines(), 1):
+            if _HOME_PATH_RE.search(line):
+                offenders.append(f"{name}:{number}")
+    assert not offenders, "use another root than a home folder in samples: " + ", ".join(
         offenders)

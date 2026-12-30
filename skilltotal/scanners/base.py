@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from skilltotal.bounded_json import MAX_DEPTH
 from skilltotal.file_index import FileIndex, IndexedFile, is_test_path
 from skilltotal.models import Capability, Evidence, Finding, NeedsReview, Severity, ThreatClass
+from skilltotal.regex_lead import quick
 from skilltotal.text_normalize import original_span
 
 # Cap evidence kept per finding so a noisy file cannot bloat the report. The engine applies it
@@ -42,13 +43,12 @@ def deobfuscated_spans(
     and builds evidence via ``file.evidence_for_span``.
     """
     for f in index.select():
-        folded = f.normalized_or_none()  # cached; None = identity (incl. pure-ASCII fast path)
-        if folded is None:
-            continue
-        norm, idx = folded
-        for m in pattern.finditer(norm):
-            start, end = original_span(idx, m.start(), m.end())
-            yield f, start, end
+        # Cached; empty = identity (incl. the plain-ASCII fast path). The strict view first, then
+        # the gap view, where invisible characters that stand for a space are read as one.
+        for norm, idx in f.folded_views():
+            for m in pattern.finditer(norm):
+                start, end = original_span(idx, m.start(), m.end())
+                yield f, start, end
 
 
 def concat_folded_spans(
@@ -69,7 +69,7 @@ def concat_folded_spans(
         if folded is None:
             continue
         text, idx = folded
-        for m in pattern.finditer(text):
+        for m in quick(pattern, text).finditer(text):
             start, end = original_span(idx, m.start(), m.end())
             if start < end:
                 yield f, start, end
@@ -125,6 +125,12 @@ class RuleSpec:
     # The ST-POSTEX-CHAIN combination counts distinct tactics among the findings that survive
     # demotion, so a new rule joins the chain by declaring its tactic here. Not serialized.
     tactic: str | None = None
+    # Match against each file's compiled-call view (IndexedFile.interop_view), so a Node.js rule
+    # also reads `fs_1.default.writeFileSync(`. Not serialized.
+    node_interop: bool = False
+    # Match against a JSON file with its comments blanked (IndexedFile.json_plain), so a
+    # comment beside a key's colon does not hide it. Not serialized.
+    json_keys: bool = False
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -198,6 +204,8 @@ class ScanResult:
     # walk), read by regex alone. A match in a string literal there is all the evidence there is,
     # so the engine does not set such matches aside as text.
     regex_only_files: list[str] = field(default_factory=list)
+    # Files the scanner stopped reading part way (a bound on work). The note names the first few.
+    unfinished_files: list[str] = field(default_factory=list)
 
 
 class Scanner(ABC):
@@ -205,6 +213,9 @@ class Scanner(ABC):
 
     name: str = ""
     rules: list[RuleSpec] = []
+    # True for a scanner that reads files from disk instead of from the index alone: its result
+    # is never replayed from a skilltotal.scan_cache.ScanCache.
+    reads_outside_index: bool = False
 
     @abstractmethod
     def scan(self, index: FileIndex) -> ScanResult:  # pragma: no cover - interface
@@ -223,6 +234,21 @@ def alternation(*patterns: str, flags: int = 0) -> re.Pattern[str]:
     return re.compile("|".join(f"(?:{p})" for p in patterns), flags)
 
 
+# A quoted word that a log or table query compares a field with: `message CONTAINS 'sshd'`,
+# `CommandLine LIKE '%regsvr32%'`, `ProcessName has "ngrok"`. The query looks for the tool in
+# records; it does not start it.
+_QUERY_OPERATOR = re.compile(
+    r"\b(?:CONTAINS|I?LIKE|RLIKE|REGEXP|MATCH(?:ES)?|HAS|STARTSWITH|ENDSWITH)\s{1,4}[\"']%?$",
+    re.IGNORECASE,
+)
+
+
+def searched_for(text: str, word_start: int) -> bool:
+    """True if the word starting at ``word_start`` is what a query operator is given to look for
+    (the operator and the opening quote sit right before it)."""
+    return _QUERY_OPERATOR.search(text, max(0, word_start - 24), word_start) is not None
+
+
 def findings_from_rules(index: FileIndex, rules: list[RuleSpec]) -> list[Finding]:
     """Run every regex-bearing rule and produce at most one Finding per rule.
 
@@ -239,14 +265,38 @@ def findings_from_rules(index: FileIndex, rules: list[RuleSpec]) -> list[Finding
     return findings
 
 
+def _rule_matches(index: FileIndex, rule: RuleSpec) -> Iterator[Evidence]:
+    pattern: re.Pattern[str] = rule.pattern  # type: ignore[assignment]
+    if rule.node_interop:
+        for f in index.select(suffixes=rule.suffixes, names=rule.names):
+            view = f.interop_view()
+            for m in quick(pattern, view).finditer(view):
+                yield f.evidence_for_span(m.start(), m.end())
+    elif rule.json_keys:
+        for f in index.select(suffixes=rule.suffixes, names=rule.names):
+            for plain in f.json_plain():
+                for m in quick(pattern, plain).finditer(plain):
+                    yield f.evidence_for_span(m.start(), m.end())
+    else:
+        for _f, _m, ev in index.search(pattern, suffixes=rule.suffixes, names=rule.names):
+            yield ev
+    # JavaScript resolves character escapes in identifiers and strings before it runs anything,
+    # so the same pattern is read over the source with those escapes written out.
+    for f in index.select(suffixes=rule.suffixes, names=rule.names):
+        plain = f.js_unescaped_or_none()
+        if plain is None:
+            continue
+        text, origin = plain
+        for m in quick(pattern, text).finditer(text):
+            start, end = original_span(origin, m.start(), m.end())
+            if start < end:
+                yield f.evidence_for_span(start, end)
+
+
 def _collect_evidence(index: FileIndex, rule: RuleSpec) -> list[Evidence]:
     seen: set[tuple[str, int, int]] = set()
     evidence: list[Evidence] = []
-    for _f, _m, ev in index.search(
-        rule.pattern,  # type: ignore[arg-type]
-        suffixes=rule.suffixes,
-        names=rule.names,
-    ):
+    for ev in _rule_matches(index, rule):
         key = (ev.file, ev.line_start, ev.line_end)
         if key in seen:
             continue

@@ -1,6 +1,6 @@
 name: "SkillTotal AI Component Security Scan"
 # GitHub Marketplace requires description <= 125 chars; the full pitch lives in the README.
-description: "Static security scan for AI components (MCP, agent skills, npm/PyPI, repos) - SARIF, deterministic, no LLM."
+description: "Static security scan for MCP servers, agent skills, npm/PyPI packages, VS Code extensions and repos. SARIF output, no LLM."
 author: "SkillTotal"
 branding:
   icon: "shield"
@@ -74,7 +74,7 @@ runs:
   using: "composite"
   steps:
     - name: Set up Python
-      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: "3.12"
 
@@ -86,7 +86,10 @@ runs:
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
-      run: python -P -m pip install --upgrade "skilltotal==$INPUT_VERSION"
+      run: |
+        # A `PYTHONPATH: .` of the job would run a `pip` planted in the repository (see Scan).
+        unset PYTHONPATH PYTHONHOME PYTHONUSERBASE PYTHONPYCACHEPREFIX
+        python -P -m pip install --upgrade "skilltotal==$INPUT_VERSION"
 
     - name: Scan
       id: scan
@@ -104,6 +107,9 @@ runs:
         INPUT_SARIF_CATEGORY: ${{ inputs.sarif-category }}
       run: |
         set -o pipefail
+        # A job can set `PYTHONPATH: .`: Python would then import `skilltotal` or `json` from the
+        # repository being scanned, `-P` or not.
+        unset PYTHONPATH PYTHONHOME PYTHONUSERBASE PYTHONPYCACHEPREFIX
         # Workflow commands are off for the whole step until the findings are printed. The log
         # carries text from the scanned files (snippets, file names) and from the inputs, which a
         # workflow can fill with untrusted text (a branch name, an issue title): the runner reads
@@ -113,6 +119,10 @@ runs:
         # printed once commands are back on, each one line with its data escaped.
         STOP_TOKEN="$(python -I -c 'import secrets; print(secrets.token_hex(16))')"
         echo "::stop-commands::$STOP_TOKEN"
+        # A private repository can be given as https://user:token@host/x.git. The scan gets it as
+        # written; the log, the summary and the pull request comment get it without the credentials
+        # (GitHub masks a secret in the log, not in a comment).
+        SHOWN_SOURCE="$(python -I -c 'import re, sys; sys.stdout.reconfigure(encoding="utf-8"); print(re.sub(r"(?i)((?:git\+)?ssh://[^/?#\s:@]*):[^/?#\s]*@", r"\1@", re.sub(r"(?i)((?:git\+)?https?://)[^/?#\s]*@", r"\1", sys.argv[1])))' "$INPUT_SOURCE")"
         REPORT_JSON="${RUNNER_TEMP:-/tmp}/skilltotal.json"
         SCAN_LOG="${RUNNER_TEMP:-/tmp}/skilltotal-scan.log"
         SARIF_LOG="${RUNNER_TEMP:-/tmp}/skilltotal-sarif.log"
@@ -137,6 +147,10 @@ runs:
           cat "$ANNOTATIONS"
           exit 0
         }
+        # The CLI would read a source such as `--help` as an option, not as what to scan.
+        case "$INPUT_SOURCE" in
+          -*) stop_early "source must not start with '-' (got '$(command_data "$INPUT_SOURCE")'); write a path as ./-name" source ;;
+        esac
         # With no version pinned, run the engine that ships with this action's ref: it has no
         # runtime dependencies, so a tag or SHA pin of the action pins the scanner code too,
         # and nothing is downloaded from PyPI. `-P` keeps the working directory -- the repository
@@ -179,17 +193,11 @@ runs:
           GLOB="${GLOB%"${GLOB##*[![:space:]]}"}"
           if [ -n "$GLOB" ]; then BASE+=(--exclude "$GLOB"); fi
         done < <(printf '%s\n' "$INPUT_EXCLUDE" | tr ',' '\n')
-        # The action's own reports are not part of the component. The SARIF file is written into
-        # the workspace (the upload step reads it there), and with `source: .` that is inside the
-        # tree being scanned: the second scan read the first one's rule descriptions (detection
-        # patterns quoted as text) and failed a clean repository. So the SARIF file is excluded
-        # from both scans, and the JSON report the gate reads is written outside the workspace.
-        # An exclude matches paths inside the scanned folder, so the SARIF path is given relative
-        # to `source` (`source: repo` with `sarif-file: repo/skilltotal.sarif` is `skilltotal.sarif`),
-        # with glob characters escaped. `-I`, as everywhere here: the working directory is the
-        # repository being scanned, and an `os.py` planted there must not be imported.
-        SARIF_EXCLUDE="$(python -I -c 'import os, sys; rel = os.path.relpath(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])).replace(os.sep, "/"); print("".join("[" + c + "]" if c in "*?[" else c for c in rel))' "$INPUT_SARIF_FILE" "$INPUT_SOURCE")"
-        BASE+=(--exclude "$SARIF_EXCLUDE")
+        # The SARIF file is written into the workspace (the upload step reads it there), which with
+        # `source: .` is inside the tree being scanned. It is not excluded by its name: the
+        # repository can hold code in a file of that name. The engine knows its own reports by
+        # their content, does not read them as part of the component and lists them in the report.
+        # The JSON report the gate reads is written outside the workspace.
         echo "report-json=$REPORT_JSON" >> "$GITHUB_OUTPUT"
         echo "comment-file=$COMMENT_MD" >> "$GITHUB_OUTPUT"
         # The first error line a run printed, as one line safe to put in a workflow command.
@@ -212,7 +220,7 @@ runs:
         PREFIX=""
         shopt -s nocasematch
         case "$INPUT_SOURCE" in
-          npm:*|pypi:*|http://*|https://*|git@*|ssh://*|git://*|git+*) SARIF_UPLOAD=false ;;
+          npm:*|pypi:*|vscode:*|openvsx:*|http://*|https://*|git@*|ssh://*|git://*|git+*) SARIF_UPLOAD=false ;;
           *) SARIF_UPLOAD=true ;;
         esac
         shopt -u nocasematch
@@ -220,7 +228,7 @@ runs:
           PREFIX="$(python -I -c 'import os, sys; src = os.path.abspath(sys.argv[1]); src = src if os.path.isdir(src) else os.path.dirname(src); rel = os.path.relpath(src, os.path.abspath(sys.argv[2])).replace(os.sep, "/"); print("" if rel == "." or rel == ".." or rel.startswith("../") else rel)' "$INPUT_SOURCE" "${GITHUB_WORKSPACE:-$PWD}")"
           if [ -n "$PREFIX" ]; then SARIF_ARGS+=(--sarif-uri-prefix "$PREFIX"); fi
         else
-          echo "SkillTotal: '$INPUT_SOURCE' is not a path in this repository, so its SARIF report is not uploaded to Code Scanning (the alerts would point at files the repository does not have)."
+          echo "SkillTotal: '$SHOWN_SOURCE' is not a path in this repository, so its SARIF report is not uploaded to Code Scanning (the alerts would point at files the repository does not have)."
         fi
         echo "sarif-upload=$SARIF_UPLOAD" >> "$GITHUB_OUTPUT"
         CATEGORY="$INPUT_SARIF_CATEGORY"
@@ -263,19 +271,25 @@ runs:
           "$SCAN_LOG.raw" > "$SCAN_LOG" || cp "$SCAN_LOG.raw" "$SCAN_LOG"
         rm -f -- "$SCAN_LOG.raw"
         cat "$SCAN_LOG" >&2
-        if [ "$GATE_EXIT" = 1 ]; then
-          echo "scan-error=$(first_error "$SCAN_LOG")" >> "$GITHUB_OUTPUT"
-        fi
 
         # Parse risk via stdlib in one process (never pipe python -> python on any host); `-I` so a
         # `json.py` in the scanned repository is not imported in place of the stdlib.
         SCORE=$(python -I -c "import json,sys;print(json.load(open(sys.argv[1])).get('risk_score',''))" "$REPORT_JSON" 2>/dev/null || echo "")
         LEVEL=$(python -I -c "import json,sys;print(json.load(open(sys.argv[1])).get('risk_level',''))" "$REPORT_JSON" 2>/dev/null || echo "")
+        # "Nothing at or above the gate" is only believed with the report that says so.
+        if [ "$GATE_EXIT" = 0 ] && [ -z "$LEVEL" ]; then
+          GATE_EXIT=1
+          echo "error: the scan ended without writing its JSON report" > "$SCAN_LOG"
+          cat "$SCAN_LOG" >&2
+        fi
+        if [ "$GATE_EXIT" = 1 ]; then
+          echo "scan-error=$(first_error "$SCAN_LOG")" >> "$GITHUB_OUTPUT"
+        fi
         echo "risk-score=$SCORE" >> "$GITHUB_OUTPUT"
         echo "risk-level=$LEVEL" >> "$GITHUB_OUTPUT"
         VERDICT=$(python -I -c "import json,sys;print((json.load(open(sys.argv[1])).get('verdict') or {}).get('level',''))" "$REPORT_JSON" 2>/dev/null || echo "")
         echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
-        echo "SkillTotal: ${LEVEL:-unknown} risk (${SCORE:-?}/100) for '$INPUT_SOURCE'"
+        echo "SkillTotal: ${LEVEL:-unknown} risk (${SCORE:-?}/100) for '$SHOWN_SOURCE'"
         # The findings, in the log too: Code Scanning is off in many repositories, and the log is
         # then the only place a failed gate can be read. Every location of each risk finding (up
         # to 10 per rule), with control characters in file names shown as <U+XXXX>.
@@ -283,7 +297,7 @@ runs:
         # gate's error annotations. File names, titles and messages come from the scanned files:
         # in Markdown every punctuation mark is escaped (no HTML, link or image) and an @ cannot
         # mention anyone; locations are code spans; an annotation is one line with % escaped.
-        python -I - "$REPORT_JSON" "$SCAN_LOG" "$GATE_EXIT" "$INPUT_SOURCE" "$COMMENT_MD" "$ANNOTATIONS" <<'PY' || true
+        python -I - "$REPORT_JSON" "$SCAN_LOG" "$GATE_EXIT" "$SHOWN_SOURCE" "$COMMENT_MD" "$ANNOTATIONS" <<'PY' || true
         import json, os, re, sys, unicodedata
         report_path, log_path, gate_exit, source, comment_path, annotations_path = sys.argv[1:7]
         sys.stdout.reconfigure(errors='replace')  # a log that cannot show a character still goes on
@@ -329,6 +343,19 @@ runs:
                     print('      ' + safe(ev.get('file', '')) + (':' + str(ev['line_start']) if ev.get('line_start') else ''))
                 if len(evidence) > 10:
                     print('      ... and %d more location(s), all of them in the SARIF and JSON reports' % (len(evidence) - 10))
+        # Findings that the scanned repository's own .skilltotal.toml keeps out of the report.
+        hidden = ((report or {}).get('metadata') or {}).get('config_hidden') or {}
+        hidden_risk = [r for r in hidden.get('rules') or [] if r.get('threat_class') != 'capability']
+        hidden_notable = bool(hidden) and (
+            not hidden.get('complete') or bool(hidden.get('malicious_indicators'))
+            or hidden.get('highest_severity') in ('medium', 'high', 'critical'))
+        if hidden_risk:
+            print('Hidden by the config: %d finding(s), not counted in the score or the gate' % hidden.get('findings', 0))
+            for r in hidden_risk:
+                label = ' (malicious indicator)' if r.get('threat_class') == 'malicious_indicator' else ''
+                print('  ' + safe(r.get('severity', '').upper()) + label + ' ' + safe(r.get('id', '')) + ' ' + safe(r.get('title', '')))
+                for ev in r.get('evidence') or []:
+                    print('      ' + safe(ev.get('file', '')) + (':' + str(ev['line_start']) if ev.get('line_start') else ''))
         with open(annotations_path, 'a', encoding='utf-8') as f:
             for line in gate_lines:
                 f.write('::error::SkillTotal gate: ' + safe(line).replace('%', '%25') + '\n')
@@ -345,7 +372,7 @@ runs:
         score = (report or {}).get('risk_score')
         # Malicious indicators outrank the score: a dropper can score 20/100 (low).
         icon = '🔴' if verdict.get('has_malicious_indicators') is True else {
-            'critical': '🔴', 'high': '🟠', 'medium': '🟡', 'low': '🟢'}.get(level, '⚪')
+            'critical': '🔴', 'high': '🟠', 'medium': '🟡', 'low': '⚪' if hidden_notable else '🟢'}.get(level, '⚪')
         gate = {'0': 'passed', '2': '**failed**', '1': '**could not run**'}.get(gate_exit, '**did not finish**')
         server, repo, run = (os.environ.get(k, '') for k in ('GITHUB_SERVER_URL', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID'))
         run_url = '%s/%s/actions/runs/%s' % (server, repo, run) if server and repo and run else ''
@@ -371,6 +398,10 @@ runs:
             else:
                 if verdict.get('headline'):
                     blocks.append('**Verdict:** ' + md(verdict['headline']))
+                unread = [r for r in verdict.get('not_analyzed') or [] if isinstance(r, dict)]
+                if unread:
+                    blocks.append('**Not analyzed, and why:**')
+                    blocks.append('\n'.join('- %s. %s' % (md(r.get('text', '')), md(r.get('why', ''))) for r in unread))
                 blocks.append('**Risk:** %s (%s/100) · **Gate:** %s' % (md(level.upper()), md(score if score is not None else '?'), gate))
                 if gate_lines:
                     blocks.append('\n'.join('- ' + code(line, cell=False) for line in gate_lines))
@@ -387,6 +418,15 @@ runs:
                     blocks.append('\n'.join(table))
                     if len(risk) > rows:
                         blocks.append('_…and %d more risk finding(s), with every location, in the log of this run._' % (len(risk) - rows))
+                if hidden_risk:
+                    shown = []
+                    for r in hidden_risk[:rows]:
+                        ev = (r.get('evidence') or [{}])[0]
+                        where = safe(ev.get('file', '')) + (':' + str(ev['line_start']) if ev.get('line_start') else '')
+                        what = 'malicious indicator' if r.get('threat_class') == 'malicious_indicator' else r.get('severity', '')
+                        shown.append('- %s (%s) %s' % (code(r.get('id', ''), cell=False), md(what), code(where, cell=False)))
+                    blocks.append('**Hidden by the config:** %d finding(s), not counted in the score or the gate' % hidden.get('findings', 0))
+                    blocks.append('\n'.join(shown))
                 caps = list((report.get('capabilities') or {}).keys())
                 blocks.append('**Capabilities:** ' + ', '.join(md(c) for c in caps) if caps else '_No notable capabilities detected._')
                 suppressed = (report.get('metadata') or {}).get('suppressed_count') or 0
@@ -506,7 +546,7 @@ runs:
       # that failed every such customer's build, clean or not. The failed upload still shows an
       # error annotation of its own (continue-on-error does not hide it); the next step says why.
       continue-on-error: true
-      uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ inputs.sarif-file }}
 

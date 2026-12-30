@@ -8,6 +8,7 @@ from pathlib import Path
 
 import skilltotal
 from skilltotal.mcp_server import (
+    LEGACY_PROTOCOL_VERSIONS,
     SUPPORTED_PROTOCOL_VERSIONS,
     TOOLS,
     handle_message,
@@ -53,7 +54,11 @@ def test_initialize_echoes_known_protocol_version():
     )
     result = resp["result"]
     assert result["protocolVersion"] == SUPPORTED_PROTOCOL_VERSIONS[-1]
-    assert result["serverInfo"] == {"name": "skilltotal", "version": skilltotal.__version__}
+    info = result["serverInfo"]
+    assert (info["name"], info["title"]) == ("skilltotal", "SkillTotal")
+    assert info["version"] == skilltotal.__version__
+    assert info["websiteUrl"] == "https://www.skilltotal.ai"
+    assert info["description"] and info["icons"]
     assert "tools" in result["capabilities"]
 
 
@@ -61,7 +66,7 @@ def test_initialize_falls_back_to_latest_supported_version():
     resp = handle_message(
         {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "9.9"}}
     )
-    assert resp["result"]["protocolVersion"] == SUPPORTED_PROTOCOL_VERSIONS[0]
+    assert resp["result"]["protocolVersion"] == LEGACY_PROTOCOL_VERSIONS[0]
 
 
 def test_notification_gets_no_response():
@@ -122,9 +127,11 @@ def test_list_rules_is_compact_unless_asked_for_the_texts():
     assert len(compact) == len(get_rules())
     assert set(compact[0]) == {"id", "severity", "category", "title", "threat_class",
                                "capability"}
-    assert len(json.dumps(compact)) < 25_000
     full = _tool_payload(_call("list_rules", {"verbose": True}))
     assert full == [r.to_dict() for r in get_rules()]
+    # A fixed byte budget broke on the next rule added (ruleset 94); the texts are what made the
+    # answer large, so the compact answer stays well under half of the full one.
+    assert len(json.dumps(compact)) < len(json.dumps(full)) / 2
 
 
 def test_every_tool_says_it_only_reads():

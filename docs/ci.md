@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pezhik/skilltotal@v0.88.0
+      - uses: pezhik/skilltotal@v1.76.0
         id: skilltotal
         with:
           source: .             # a path, a git URL, or an npm:/pypi:<name> spec
@@ -46,11 +46,11 @@ the tag pins the scanner too. Pin it to a released tag (see
 (`pezhik/skilltotal@<commit> # vX.Y.Z`), which, unlike a tag, cannot be moved. Without the action,
 the same scan is `skilltotal scan . --sarif --output skilltotal.sarif --fail-on-default high`:
 `--fail-on-default` applies `high` only when the repository's `.skilltotal.toml` sets no gate of
-its own, as the action does with `fail-on` empty (`--fail-on-high` would override the config).
+its own, as the action does with `fail-on` empty (`--fail-on high` would override the config).
 
 The action sets up Python 3.12 with `actions/setup-python`, so later steps of the same job find
-that Python first on `PATH`. It runs `skilltotal scan`; for `diff`, `guard`, `--staged` or
-`--provenance`, install the CLI and run it in a step of its own ([below](#other-ci-systems)).
+that Python first on `PATH`. It runs `skilltotal scan`; for `diff`, `guard` or `--staged`,
+install the CLI and run it in a step of its own ([below](#other-ci-systems)).
 
 | Input | Default | What it does |
 |---|---|---|
@@ -84,7 +84,9 @@ How it behaves:
 - **Job summary.** Each run writes one: the applied `.skilltotal.toml` and what it sets, the
   verdict, the risk score and the gate result, the gate lines that tripped, a table of risk findings
   (severity, rule, file:line and title; up to 20, then a count), the capabilities, and how many
-  findings a baseline or inline marker suppressed. The pull request comment says the same in
+  findings a baseline or inline marker suppressed. When the applied config was found
+  in the working directory (not named with `config`), it also lists the findings that config hides; the gate does not count them
+  ([details](configuration.md#a-config-that-comes-with-the-component)). The pull request comment says the same in
   short. A pull request that changes the applied config gets a warning when the base branch is
   fetched (`fetch-depth: 0`).
 - **The log lists the findings.** It prints a count of risk findings and, separately, capability
@@ -120,7 +122,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: read }
     steps:
-      - uses: pezhik/skilltotal@v0.88.0
+      - uses: pezhik/skilltotal@v1.76.0
         with:
           source: npm:some-mcp-server@1.4.2
           config: none         # this repository's .skilltotal.toml is not about that package
@@ -154,7 +156,7 @@ jobs:
           WATCH: some-mcp-server another-mcp-server   # the packages to review
         run: |
           python3 -m venv "$HOME/.skilltotal-venv"
-          "$HOME/.skilltotal-venv/bin/pip" install skilltotal==0.88.0
+          "$HOME/.skilltotal-venv/bin/pip" install skilltotal==1.76.0
           status=0
           for name in $WATCH; do
             old=$(git show "$BASE:package.json" | jq -r --arg n "$name" '.dependencies[$n] // empty')
@@ -180,10 +182,10 @@ Run SkillTotal on every commit via [pre-commit](https://pre-commit.com):
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/pezhik/skilltotal
-    rev: v0.88.0
+    rev: v1.76.0
     hooks:
       - id: skilltotal
-        args: [".", "--fail-on-high"]   # scan the repo; block the commit on a high/critical finding
+        args: [".", "--fail-on", "high"]   # scan the repo; block the commit on a high/critical finding
 ```
 
 Then `pre-commit install`. The hook installs the CLI in its own environment and scans the repo
@@ -208,12 +210,12 @@ A shell step (a virtual environment outside the checkout, so it is not scanned):
 
 ```bash
 python3 -m venv "$HOME/.skilltotal-venv"
-"$HOME/.skilltotal-venv/bin/pip" install skilltotal==0.88.0
+"$HOME/.skilltotal-venv/bin/pip" install skilltotal==1.76.0
 OUT="$(mktemp -d)"
 "$HOME/.skilltotal-venv/bin/skilltotal" scan . --sarif --output "$OUT/skilltotal.sarif" --fail-on high
 ```
 
-Where pipx is on `PATH`, `pipx run --spec skilltotal==0.88.0 skilltotal` followed by the same
+Where pipx is on `PATH`, `pipx run --spec skilltotal==1.76.0 skilltotal` followed by the same
 arguments runs the pinned CLI without a virtual environment. The `python:*-slim` images do not
 include pipx.
 
@@ -223,9 +225,9 @@ GitLab CI (`allow_failure: exit_codes: [2]` would turn the gate into a warning):
 skilltotal:
   image: python:3.12-slim
   script:
-    - pip install skilltotal==0.88.0
+    - pip install skilltotal==1.76.0
     - mkdir -p skilltotal-reports
-    - skilltotal scan . --exclude "skilltotal-reports/*" --sarif --output skilltotal-reports/skilltotal.sarif --fail-on high
+    - skilltotal scan . --sarif --output skilltotal-reports/skilltotal.sarif --fail-on high
   artifacts:
     when: always
     paths: [skilltotal-reports/]
@@ -239,9 +241,9 @@ stage('SkillTotal') {
   steps {
     sh '''
       python -m venv .skilltotal-venv    # a virtual environment is not scanned
-      .skilltotal-venv/bin/pip install skilltotal==0.88.0
+      .skilltotal-venv/bin/pip install skilltotal==1.76.0
       mkdir -p skilltotal-reports
-      .skilltotal-venv/bin/skilltotal scan . --exclude "skilltotal-reports/*" --sarif --output skilltotal-reports/skilltotal.sarif --fail-on high
+      .skilltotal-venv/bin/skilltotal scan . --sarif --output skilltotal-reports/skilltotal.sarif --fail-on high
     '''
   }
   post { always { archiveArtifacts artifacts: 'skilltotal-reports/*', allowEmptyArchive: true } }
@@ -269,8 +271,10 @@ twice: once with `--fail-on none` for the report, once with the gate.
    could not read: files over 2 MiB, minified bundles that are not an entry point or an install
    script, code in languages whose behavior is not analyzed, and compiled code shipped without its
    source. The log still reports that code on every
-   run (`Not everything was analyzed: ...`; the action adds a warning annotation). Turned on, the flag
+   run (`Not everything was analyzed: ...`; the action adds a warning annotation, and its job summary
+   lists what was not read and why). Turned on, the flag
    fails closed on that code, which also fails a repository that commits bundles or Go code, so
-   turn it on for the third-party components you scan rather than for your own repository. Do not
+   turn it on for the third-party components you scan rather than for your own repository. A skipped
+   folder of vendored code or build output is reported too, but the flag never fails on it. Do not
    `exclude` an install script to get past it: an install script the scan cannot read fails every
    gate closed, whatever the flag.

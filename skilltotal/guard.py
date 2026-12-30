@@ -24,6 +24,7 @@ from typing import Any
 from skilltotal.drift import Drift
 from skilltotal.inventory import EDITOR_EXTENSION
 from skilltotal.models import NOTHING_READ, UNANALYZED_INSTALL_SCRIPT
+from skilltotal.release_age import ReleaseAge
 from skilltotal.typosquatting import TYPOSQUAT_FINDING_ID
 
 # A path a reason may quote. It comes from the scanned package, so its author picks it, and agents
@@ -62,6 +63,14 @@ class GuardDecision:
             "block_on": self.block_on,
             "reasons": self.reasons,
         }
+
+
+def with_release_age(decision: GuardDecision, age: ReleaseAge) -> GuardDecision:
+    """``decision`` with the minimum release age (``--min-age``) applied: a block of its own, next
+    to the report, which knows nothing of it."""
+    if age.allow:
+        return decision
+    return GuardDecision(False, decision.block_on, [*decision.reasons, age.describe()])
 
 
 def evaluate(report: dict[str, Any], block_on: str = DEFAULT_BLOCK_LEVEL, *,
@@ -105,6 +114,37 @@ def evaluate(report: dict[str, Any], block_on: str = DEFAULT_BLOCK_LEVEL, *,
                        "typosquatting): check it is the package you meant")
 
     return GuardDecision(allow=not reasons, block_on=block_on, reasons=reasons)
+
+
+# install_action's three answers.
+ALLOW, REVIEW, BLOCK = "allow", "review", "block"
+# Sources an editor installs by its marketplace id, judged like an installed extension.
+EXTENSION_SOURCES = ("vscode:", "openvsx:")
+
+
+def install_action(report: dict[str, Any], *, extension: bool | None = None) -> dict[str, Any]:
+    """What the install hook does with this report outside CI, as one word and its reasons, for
+    an agent that asks before it installs (the MCP server's ``scan_component``):
+
+    * ``block``: the hook denies. Malicious indicators were found.
+    * ``review``: the hook asks the person. The scored risk is high or critical, a script the
+      package runs at install time or the whole component could not be read, or its name is a
+      letter or two from a popular package's. An agent with nobody to ask does not install.
+    * ``allow``: the hook lets it through. A statement about the files that were read, with the
+      limits every report names (dependencies, known vulnerabilities, runtime behaviour).
+
+    An editor extension (``extension``; by default told from the report's source) is judged as
+    the hook and ``guard`` judge it: on malicious indicators only, and never on its name.
+    ``tests/test_install_action.py`` holds this function to the hook's own answers.
+    """
+    if extension is None:
+        source = str((report.get("component") or {}).get("source") or "")
+        extension = source.startswith(EXTENSION_SOURCES)
+    if (report.get("verdict") or {}).get("has_malicious_indicators"):
+        return {"action": BLOCK, "reasons": [f"malicious indicators: {_first_malicious(report)}"]}
+    decision = (evaluate(report, EDITOR_EXTENSION_BLOCK_LEVEL, check_name=False) if extension
+                else evaluate(report))
+    return {"action": ALLOW if decision.allow else REVIEW, "reasons": list(decision.reasons)}
 
 
 def evaluate_installed(report: dict[str, Any], kind: str, block_on: str | None = None,

@@ -27,8 +27,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess  # nosec B404 - we spawn ourselves, with a fixed argv
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -56,7 +58,9 @@ def load_registry(cache: Path | None, max_pages: int) -> list[dict]:
     """Registry items from a local cache when present, else fetched and cached."""
     if cache and cache.exists():
         return json.loads(cache.read_text(encoding="utf-8"))
-    items = dm.fetch_registry(max_pages=max_pages)
+    # The latest version of each server, and the whole list or an error: the registry lists every
+    # version sorted by name, so a bounded all-versions fetch stops part-way through the alphabet.
+    items = dm.fetch_registry(max_pages=max_pages, latest_only=True, complete=True)
     if cache:
         cache.write_text(json.dumps(items), encoding="utf-8")
     return items
@@ -88,8 +92,22 @@ def scan_one(source: str) -> dict:
 
 
 def _run_worker(source: str, ecosystem: str, timeout: int, clone_mb: int) -> dict:
-    """Run one scan in a killable child process; a timeout or crash becomes a recorded skip."""
+    """Run one scan in a killable child process; a timeout or crash becomes a recorded skip.
+
+    A child killed at its timeout cannot remove the clone it made, so each child gets a temp
+    folder of its own and this process removes it whatever happened to the child. Without that a
+    long run fills the disk with clones of exactly the repositories that were too big to finish.
+    """
+    scratch = tempfile.mkdtemp(prefix="skilltotal_survey_")
+    try:
+        return _scan_in_child(scratch, source, ecosystem, timeout, clone_mb)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _scan_in_child(scratch: str, source: str, ecosystem: str, timeout: int, clone_mb: int) -> dict:
     env = dict(os.environ)
+    env["TMP"] = env["TEMP"] = env["TMPDIR"] = scratch
     env["SKILLTOTAL_MAX_CLONE_MB"] = str(clone_mb)
     env["PYTHONIOENCODING"] = "utf-8"
     started = time.perf_counter()

@@ -10,13 +10,15 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess  # nosec B404 - runs the plugin wrapper and git with fixed arguments
+import sys
 from pathlib import Path
 
 import pytest
 
 from skilltotal import __version__
-from tests.journeys.conftest import ROOT, clean_env, git, needs_git, needs_sh
+from tests.journeys.conftest import ROOT, clean_env, git, needs_git, needs_host, needs_sh
 
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 # The settings table and the full CLI and CI references moved from the README into docs/.
@@ -32,8 +34,8 @@ def test_the_installed_cli_is_this_release(skilltotal):
 
 
 def test_a_pipeline_gate_passes_clean_code_and_fails_risky_code(skilltotal, fixture_copy):
-    assert skilltotal("scan", str(fixture_copy("clean_pkg")), "--fail-on-high").code == 0
-    risky = skilltotal("scan", str(fixture_copy("malicious_npm_pkg")), "--fail-on-high")
+    assert skilltotal("scan", str(fixture_copy("clean_pkg")), "--fail-on", "high").code == 0
+    risky = skilltotal("scan", str(fixture_copy("malicious_npm_pkg")), "--fail-on", "high")
     assert risky.code == 2
     assert "ST-COMBO-EXFIL" in risky.out  # the log says why the build failed
 
@@ -42,7 +44,7 @@ def test_a_sarif_report_goes_to_the_file_and_the_log_stays_readable(skilltotal, 
                                                                      tmp_path):
     sarif = tmp_path / "skilltotal.sarif"
     run = skilltotal("scan", str(fixture_copy("malicious_npm_pkg")), "--sarif", "--output",
-                     str(sarif), "--fail-on-high")
+                     str(sarif), "--fail-on", "high")
     assert run.code == 2
     assert json.loads(sarif.read_text(encoding="utf-8"))["version"] == "2.1.0"
     assert '"$schema"' not in run.out  # the summary, not thousands of lines of SARIF
@@ -53,8 +55,8 @@ def test_scanning_twice_into_the_same_folder_stays_clean(skilltotal, fixture_cop
     """The report a pipeline writes into the repository must not fail the next scan."""
     repo = fixture_copy("clean_pkg")
     for _ in range(2):
-        run = skilltotal("scan", ".", "--sarif", "--output", "skilltotal.sarif", "--fail-on-high",
-                         cwd=repo)
+        run = skilltotal("scan", ".", "--sarif", "--output", "skilltotal.sarif", "--fail-on",
+                         "high", cwd=repo)
         assert run.code == 0, run.out
 
 
@@ -100,7 +102,7 @@ def test_a_config_typo_stops_the_scan_instead_of_switching_the_gate_off(skilltot
 def test_a_rule_id_typo_in_the_config_stops_the_scan(skilltotal, fixture_copy, config):
     repo = fixture_copy("malicious_npm_pkg")
     (repo / ".skilltotal.toml").write_text(config, encoding="utf-8")
-    run = skilltotal("scan", ".", "--fail-on-high", cwd=repo)
+    run = skilltotal("scan", ".", "--fail-on", "high", cwd=repo)
     assert run.code == 1, run.out
     assert "unknown rule id" in run.err
 
@@ -124,9 +126,9 @@ def test_a_failed_gate_says_why_and_the_repository_config_is_named(skilltotal, f
 
 def test_writing_a_baseline_is_an_adoption_step_that_exits_zero(skilltotal, fixture_copy):
     repo = fixture_copy("malicious_npm_pkg")
-    run = skilltotal("scan", ".", "--fail-on-high", "--write-baseline", "bl.json", cwd=repo)
+    run = skilltotal("scan", ".", "--fail-on", "high", "--write-baseline", "bl.json", cwd=repo)
     assert run.code == 0, run.err
-    assert skilltotal("scan", ".", "--fail-on-high", "--baseline", "bl.json", cwd=repo).code == 0
+    assert skilltotal("scan", ".", "--fail-on", "high", "--baseline", "bl.json", cwd=repo).code == 0
 
 
 def test_every_scan_flag_in_the_docs_exists(skilltotal):
@@ -149,9 +151,21 @@ def test_every_scan_flag_in_the_docs_exists(skilltotal):
 def test_a_missing_repository_says_so(skilltotal):
     if shutil.which("git") is None:
         pytest.skip("needs git")
+    needs_host("github.com")
     run = skilltotal("scan", "https://github.com/pezhik/this-repository-does-not-exist-0000")
     assert run.code == 1
     assert "not found, or it is private" in run.err
+
+
+def test_only_a_name_that_cannot_be_resolved_skips_a_test_of_a_real_server(monkeypatch):
+    def no_dns(*args, **kwargs):
+        raise socket.gaierror(socket.EAI_NONAME, "no such name")
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [])
+    needs_host("host.example.invalid")
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    with pytest.raises(pytest.skip.Exception, match="host.example.invalid cannot be resolved"):
+        needs_host("host.example.invalid")
 
 
 # --- The Claude Code plugin on a developer machine and in CI ----------------------------------
@@ -206,6 +220,28 @@ def test_on_a_fresh_machine_without_the_cli_on_path_the_plugin_says_how_to_fix_i
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+@needs_sh
+def test_the_plugin_finds_the_cli_on_path_and_passes_its_answer_on(tmp_path):
+    installed = os.environ.get("SKILLTOTAL_JOURNEY_CLI")
+    if installed:
+        folder = Path(installed).parent
+    else:  # this checkout under the command's name; the wrapper drops PYTHONPATH
+        folder = tmp_path
+        shim = folder / "skilltotal"
+        shim.write_text(f"#!/bin/sh\nPYTHONPATH='{ROOT.as_posix()}' exec "
+                        f"'{Path(sys.executable).as_posix()}' -m skilltotal \"$@\"\n",
+                        encoding="utf-8", newline="\n")
+        shim.chmod(0o755)
+    path = os.pathsep.join([str(folder), _path_without_skilltotal()])
+    denied = _wrapper(_event("npm ci"), path, CI="true")
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    # Only the CLI names this setting: the wrapper's own refusal does not.
+    assert "SKILLTOTAL_ALLOW_UNCHECKED=lockfile" in denied["systemMessage"]
+    said = _wrapper(_event("npm ci"), path)
+    assert "permissionDecision" not in said["hookSpecificOutput"]
+    assert "package-lock.json" in said["systemMessage"]
+
+
 # --- pre-commit on a developer machine --------------------------------------------------------
 
 EXFIL = (
@@ -235,7 +271,7 @@ def test_pre_commit_blocks_a_staged_threat_and_ignores_an_untracked_file(tmp_pat
     # The config docs/ci.md shows, with this checkout as the hook's repository.
     (repo / ".pre-commit-config.yaml").write_text(
         f"repos:\n  - repo: {ROOT.as_posix()}\n    rev: {head}\n    hooks:\n"
-        "      - id: skilltotal\n        args: [\".\", \"--fail-on-high\"]\n",
+        "      - id: skilltotal\n        args: [\".\", \"--fail-on\", \"high\"]\n",
         encoding="utf-8")
     git(repo, "add", "app.py", ".pre-commit-config.yaml")
 
@@ -251,3 +287,20 @@ def test_pre_commit_blocks_a_staged_threat_and_ignores_an_untracked_file(tmp_pat
     second = hook()
     assert second.returncode != 0
     assert "ST-COMBO-EXFIL" in second.stdout
+
+
+@pytest.mark.parametrize("command", ["scan", "guard"])
+def test_a_package_that_cannot_be_fetched_is_an_error_in_plain_words(skilltotal, offline, command):
+    """Behind a dead proxy: not a pass, not a verdict (exit 2), and no traceback."""
+    run = skilltotal(command, "npm:left-pad", **offline)
+    assert run.code == 1, run.out + run.err
+    said = [line for line in (run.out + run.err).splitlines() if line.strip()]
+    assert len(said) == 1 and said[0].startswith("error: ") and "left-pad" in said[0], said
+
+
+def test_a_repository_without_git_on_the_machine_says_git_is_required(skilltotal, tmp_path):
+    empty = tmp_path / "bin"
+    empty.mkdir()
+    run = skilltotal("scan", "https://git.example.invalid/o/r.git", PATH=str(empty))
+    assert run.code == 1
+    assert "git is required" in run.err and "Traceback" not in run.err

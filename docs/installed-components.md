@@ -12,6 +12,7 @@ skilltotal guard --installed                  # allow/block every installed comp
 skilltotal guard --installed --project .      # also this project's agent configs
 skilltotal guard --installed --state ~/.skilltotal-state.json   # also catch risk gained in an update
 skilltotal inventory --sbom                   # AI-BOM: CycloneDX 1.6 JSON
+skilltotal inventory --html inventory.html    # one page to send to someone else
 ```
 
 ## The two commands
@@ -20,8 +21,8 @@ skilltotal inventory --sbom                   # AI-BOM: CycloneDX 1.6 JSON
 |---|---|---|
 | Answers | What is installed, and how risky is each component? | Should anything installed be removed? |
 | Output | A table: host, name, kind, source, verdict, risk; then the components that need attention | One line per component (`[ok]`, `[BLOCK]`, `[ACCEPTED]`, `[RISKY]`, ...) and a last line `ALLOW:`, `BLOCK:` or `UNCHECKED:` |
-| Exit code | 0 whatever it finds; 1 when it cannot run (a bad `--state` or `--accept` file, a missing `--project` folder, a state file it cannot write) | 2 when a component blocks; else 1 when a component could not be checked or none was found (`--allow-unchecked` turns that into 0), or when it cannot run; else 0. With `--write-accept`, 0 once the file is written |
-| Formats | text, `--json`, `--sbom` | text, `--json` |
+| Exit code | 0 whatever it finds; 1 when it cannot run (a bad `--state` or `--accept` file, a missing `--project` folder, a state file or an `--html` page it cannot write) | 2 when a component blocks; else 1 when a component could not be checked or none was found (`--allow-unchecked` turns that into 0), or when it cannot run; else 0. With `--write-accept`, 0 once the file is written |
+| Formats | text, `--json`, `--sbom`, `--html FILE` | text, `--json` |
 
 Use `inventory` to see the stack and to export it. Use `guard --installed` as the check that fails:
 in a scheduled job, a login script or a fleet tool. Both apply the same decision to each
@@ -80,7 +81,9 @@ A component blocks when any of these holds, at every `--block-on` level:
 - its name is a letter or two away from a popular npm or PyPI package (not checked for editor
   extensions, which an editor installs by marketplace id, not by the name in their `package.json`);
 - with `--state`, it was updated and the update added a malicious indicator or a high or critical
-  risky construct ([drift](#catching-a-malicious-update)).
+  risky construct ([drift](#catching-a-malicious-update));
+- with `--known-malware`, OSV lists its exact version as malicious
+  ([known malicious releases](#known-malicious-releases)).
 
 Its risk level also blocks at or above the block level: `high` (high or critical risk) for MCP
 servers, plugins and skills, and `malicious` (risk level alone never blocks) for editor
@@ -88,6 +91,36 @@ extensions. Large, legitimate extensions that bundle a language server or a debu
 on the risky constructs in their bundled code, so `high` would block widely used extensions on
 every machine that has them. `--block-on LEVEL` sets one level for every kind. Capabilities alone
 never block.
+
+## Known malicious releases
+
+A package can be reported as malicious weeks after you installed it. By then the registry may have
+removed it, which leaves nothing to scan. With `--known-malware`, both commands also look up the exact
+version of each npm and PyPI component in [OSV](https://osv.dev)'s list of known malicious releases:
+
+```bash
+skilltotal guard --installed --known-malware
+skilltotal inventory --known-malware
+```
+
+`guard` blocks a listed release at every `--block-on` level (exit code 2), and `inventory` marks it
+malicious. Both show its `MAL-` ids, and both do this even if the registry no longer has the release.
+
+- The request sends package names and exact versions to `api.osv.dev` (operated by Google), and
+  nothing else. Without the option, these commands do not contact OSV. If `SKILLTOTAL_OSV=0` is set,
+  `--known-malware` stops the command with an error.
+- If a custom npm registry is configured, npm package names may be private, so they are not sent. The
+  same applies to PyPI packages and a custom Python index. A scoped npm package is also not sent when
+  `.npmrc` holds a token that could reach a private scope. The output says how many components were
+  left out.
+- A component whose exact version is not known cannot be looked up, for example `npx tool@latest` when
+  its scan failed.
+- If any component was left out or could not be looked up, or OSV does not answer, `guard` exits 1 when
+  nothing blocks, or 0 with `--allow-unchecked`. `inventory` only reports it and exits 0.
+- OSV's answers are kept on your machine for one hour.
+- OSV lists only releases that somebody has reported. The lookup does not scan the code, and a clean
+  answer does not mean that the package is safe.
+- Skills, plugins, git repositories and editor extensions are scanned but not looked up in OSV.
 
 ## Editor extensions
 
@@ -104,6 +137,27 @@ every login. `--no-extensions` leaves extensions out of both commands.
 
 Extensions in a folder an editor was started with (`--extensions-dir`), or in a portable
 install's own folder, are not read: that setting exists only inside the editor's process.
+
+### Scan one extension before installing
+
+To check an extension before it is on the machine, name it by its marketplace id or paste its
+marketplace link. `vscode:` reads the Visual Studio Marketplace; `openvsx:` reads Open VSX, which
+Cursor, VSCodium and Windsurf install from:
+
+```bash
+skilltotal guard vscode:publisher.name
+skilltotal scan openvsx:namespace.name@1.2.3
+```
+
+The same extension can differ between the two marketplaces, so scan the one your editor uses. See
+[sources](cli.md#sources) for the version and platform build that is scanned.
+
+`guard` treats these sources like installed extensions: only malicious indicators and the reasons
+that always block stop it, and the name is not checked, unless you pass `--block-on`.
+
+A large extension is mostly native binaries. Only their first bytes are downloaded, none of it is
+analyzed, and the report lists how many there are and their total size under `needs_review`. Text
+files are downloaded by range requests within `SKILLTOTAL_MAX_EXTENSION_MB` (400 MB by default).
 
 ## Catching a malicious update
 
@@ -202,6 +256,26 @@ skilltotal guard --installed --json --state ~/.skilltotal-state.json --accept /o
 An entry covers one component at one exact version, so the next update is checked again. Each run
 names every accepted malicious indicator, expired entry and stale entry on stderr. The file format
 and the rules are in [Accepting findings](accepting-findings.md#accept-file).
+
+## HTML page
+
+`skilltotal inventory --html inventory.html` writes the inventory and its verdicts as one HTML file
+you can mail to a manager or an IT team. It opens in any browser, on a phone too, and prints. The
+file loads nothing from the network and holds no script.
+
+It shows when it was made and with which engine and rules, how many components got each verdict, and
+a table of the components: name, kind, version, the agent that uses each one, and the verdict. For
+components with risk findings it adds each finding's title, severity, file and line, and OWASP
+category. It also lists what could not be checked and why, and what a static scan cannot tell.
+
+The page has no text from the scanned files and no value of a secret found in a configuration. The
+computer's name is not in it, and home folders are shown as `~`. Component names, other folder
+paths and the reasons in your accept file are shown as they are, so read the page before you send
+it.
+
+`--no-scan`, `--project`, `--no-extensions`, `--known-malware`, `--state` and `--accept` work as they
+do with `--json`. `--json` and `--sbom` cannot be given with it. An existing file is replaced; a
+symbolic link is refused.
 
 ## AI-BOM
 
